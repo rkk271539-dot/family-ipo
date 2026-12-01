@@ -2,6 +2,7 @@ import {
   AI_TYPE_KEYS,
   AUTHORITY_ID,
   AUTHORITY_IPO_PCT,
+  INDIAN_CULTURES,
   JOBS,
   MAX_PRIMARY_WOMEN,
   PAISE_PER_RS,
@@ -107,10 +108,14 @@ export function createGameState(config = {}) {
 
   // 1. Create Player (Index 0) - modest starting cash, solid job, small house & liability (Hard difficulty)
   const startJob = JOBS[1]; // Data & Ledger Analyst (26,000 rs/week)
+  const playerCulture = INDIAN_CULTURES.includes(config.playerCulture)
+    ? config.playerCulture
+    : INDIAN_CULTURES[0];
   const player = {
     id: PLAYER_ID,
     name: playerName,
     age: playerAge,
+    culture: playerCulture,
     isPlayer: true,
     type: 'PLAYER',
     portraitSeed: `PLAYER_${playerName}_${seed}`,
@@ -194,6 +199,7 @@ export function createGameState(config = {}) {
       id: `MAN_${i}`,
       name: mName,
       age: rng.randInt(25, 54),
+      culture: rng.pick(INDIAN_CULTURES),
       isPlayer: false,
       type,
       portraitSeed: `MAN_${i}_${mName}_${seed}`,
@@ -266,6 +272,11 @@ export function createGameState(config = {}) {
   wife.livingWithId = PLAYER_ID;
   wife.primaryId = PLAYER_ID;
   wife.primarySinceWeek = 1;
+  wife.culture = playerCulture;
+  wife.originCulture = config.wifeCulture || playerCulture;
+  wife.livingStreakWeeks = 52;
+  wife.tookPrimarySurname = true;
+  wife.adoptedPrimaryCulture = wife.culture === playerCulture;
   state.women.push(wife);
   state.womenById[wife.id] = wife;
 
@@ -300,6 +311,11 @@ export function createGameState(config = {}) {
     daughter.livingWithId = PLAYER_ID;
     daughter.primaryId = PLAYER_ID;
     daughter.primarySinceWeek = 1;
+    daughter.culture = playerCulture;
+    daughter.originCulture = playerCulture;
+    daughter.livingStreakWeeks = 52;
+    daughter.tookPrimarySurname = true;
+    daughter.adoptedPrimaryCulture = true;
     state.women.push(daughter);
     state.womenById[daughter.id] = daughter;
   }
@@ -389,6 +405,14 @@ export function createGameState(config = {}) {
     }
 
     recomputePrimaryHolder(state, w, 1);
+    w.livingStreakWeeks = rng.randInt(1, 16);
+    if (w.livingStreakWeeks >= 10 && w.attributes.stress <= 45 && w.primaryId) {
+      const pm = state.menById[w.primaryId];
+      if (pm) {
+        w.name = `${w.firstName} ${pm.name.trim().split(/\s+/).pop()}`;
+        w.tookPrimarySurname = true;
+      }
+    }
 
     // Seed 6 weeks of historical price points so charts have immediate visual context
     let histP = Math.round(w.lastPrice * rng.randRange(0.92, 1.04));

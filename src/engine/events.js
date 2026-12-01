@@ -1,3 +1,4 @@
+import { INDIAN_CULTURES } from './constants.js';
 import { estimateWorthPaise, solveShareSplit } from './worth.js';
 
 const FIRST_NAMES_F = [
@@ -45,11 +46,23 @@ export function createWomanEntity(id, name, age, role, rng, attrsOverride = null
     stress: rng.randInt(12, 34),
   };
 
+  const parts = String(name).trim().split(/\s+/);
+  const firstName = parts[0] || name;
+  const originCulture = rng.pick(INDIAN_CULTURES);
+
   return {
     id,
     name,
+    firstName,
     age,
     role,
+    culture: originCulture,
+    originCulture,
+    livingStreakWeeks: 0,
+    tookPrimarySurname: false,
+    adoptedPrimaryCulture: false,
+    autoCare: [],
+    totalCareInvestedPaise: 0,
     isFamily: role === 'WIFE' || role === 'DAUGHTER',
     portraitSeed: `${id}_${name}_${rng.randInt(1000, 999999)}`,
     portraitTraits: null,

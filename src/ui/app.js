@@ -27,6 +27,7 @@ import {
   repayLoanEarly,
   switchJob,
   takeLoan,
+  toggleWomanAutoCare,
 } from '../engine/careAndFinance.js';
 import { cancelOrder } from '../engine/orderBook.js';
 import {
@@ -164,7 +165,18 @@ export class FamilyIpoApp {
     if (!this.state) return;
     const res = advanceWeek(this.state);
     this.saveGame();
+    if (res.autoCareExecuted && res.autoCareExecuted.length > 0) {
+      const totalCost = res.autoCareExecuted.reduce((s, x) => s + x.costPaise, 0);
+      this.flashToast(
+        `Auto-Care: ${res.autoCareExecuted.length} actions (-${fmtCompactRs(totalCost)})`,
+        true
+      );
+    }
     if (res.pendingIpoWomanIds.length > 0) {
+      if (this.activeWomanModal) {
+        this.activeWomanModal.close();
+        this.activeWomanModal = null;
+      }
       this.renderGame();
       openIpoModal(this.state, {
         onResolved: () => {
@@ -175,6 +187,9 @@ export class FamilyIpoApp {
       return;
     }
     this.renderGame();
+    if (this.activeWomanModal) {
+      this.activeWomanModal.refresh();
+    }
   }
 
   renderGame({ resetScroll = false } = {}) {
@@ -401,9 +416,13 @@ export class FamilyIpoApp {
                 })}
               </div>
               <div>
-                <strong>${esc(player.name)}</strong>
-                <div class="tiny-muted">${esc(player.job.title)}</div>
-                <div class="tiny-muted pos">+${fmtCompactRs(player.job.weeklySalaryPaise)}/wk</div>
+                <strong>${esc(player.name)}</strong> ${player.culture ? `<span class="badge badge-culture">${esc(player.culture)}</span>` : ''}
+                <div class="tiny-muted">${esc(player.job.title)} · <span class="pos">+${fmtCompactRs(player.job.weeklySalaryPaise)}/wk</span></div>
+                ${
+                  player.stats?.lastWeekUpkeepPaise
+                    ? `<div class="tiny-muted">Last Wk Upkeep: <span class="neg">-${fmtCompactRs(player.stats.lastWeekUpkeepPaise)}</span> · Care: <span class="neg">-${fmtCompactRs(player.stats.lastWeekCarePaise || 0)}</span></div>`
+                    : ''
+                }
               </div>
             </div>
           </div>
@@ -586,22 +605,50 @@ export class FamilyIpoApp {
                 .join('')}
             </div>
 
+            ${(() => {
+              const autoIds = targetWoman?.autoCare || [];
+              let autoSlots = 0;
+              let autoCost = 0;
+              for (const id of autoIds) {
+                const def = CARE_ACTIONS.find((x) => x.id === id);
+                if (def) {
+                  autoSlots += def.slots;
+                  autoCost += def.cashPaise;
+                }
+              }
+              return `
+                <div class="auto-plan-summary">
+                  <span><strong>Auto-Care (${esc(targetWoman?.name || '')}):</strong> ${autoIds.length} ticked · ${autoSlots}/7 slots · ${fmtCompactRs(autoCost)}/wk</span>
+                  <span class="tiny-muted">Runs automatically on Next Week</span>
+                </div>
+              `;
+            })()}
+
             <div class="care-grid mt-12">
               ${CARE_ACTIONS.map((a) => {
                 const chk = canPerformCare(state, player, targetWoman, a.id);
+                const isAuto = (targetWoman?.autoCare || []).includes(a.id);
                 const effStr = Object.entries(a.effects)
                   .map(([k, v]) => `${k} ${v > 0 ? `+${v}` : v}`)
                   .join(' · ');
                 return `
-                  <button type="button" class="care-card ${chk.ok ? '' : 'disabled'}" data-fin-care="${a.id}" ${chk.ok ? '' : 'disabled'}>
-                    <div class="care-card-head">
-                      <strong>${esc(a.name)}</strong>
-                      <span class="badge badge-slate">${a.slots} slot · ${fmtCompactRs(a.cashPaise)}</span>
+                  <div class="care-card-wrap ${isAuto ? 'auto-active' : ''}">
+                    <button type="button" class="care-card ${chk.ok ? '' : 'disabled'}" data-fin-care="${a.id}" ${chk.ok ? '' : 'disabled'}>
+                      <div class="care-card-head">
+                        <strong>${esc(a.name)}</strong>
+                        <span class="badge badge-slate">${a.slots}s · ${fmtCompactRs(a.cashPaise)}</span>
+                      </div>
+                      <div class="care-card-eff pos">${effStr}</div>
+                      <div class="tiny-muted">${esc(a.note)}</div>
+                      ${!chk.ok ? `<div class="neg tiny-muted mt-4">${esc(chk.reason)}</div>` : ''}
+                    </button>
+                    <div class="auto-care-bar">
+                      <label class="auto-check-label">
+                        <input type="checkbox" data-fin-autocare="${a.id}" ${isAuto ? 'checked' : ''} />
+                        Auto every week
+                      </label>
                     </div>
-                    <div class="care-card-eff pos">${effStr}</div>
-                    <div class="tiny-muted">${esc(a.note)}</div>
-                    ${!chk.ok ? `<div class="neg tiny-muted mt-4">${esc(chk.reason)}</div>` : ''}
-                  </button>
+                  </div>
                 `;
               }).join('')}
             </div>
@@ -863,8 +910,11 @@ export class FamilyIpoApp {
                       })}
                     </div>
                     <div>
-                      <strong>${esc(w.name)}</strong> <span class="tiny-muted">${w.age}y</span>
-                      <div class="tiny-muted">Primary: <strong>${esc(primary?.name || 'Unlisted')}</strong></div>
+                      <div class="badge-row">
+                        <strong>${esc(w.name)}</strong> <span class="tiny-muted">${w.age}y</span>
+                        ${w.culture ? `<span class="badge badge-culture">${esc(w.culture)}</span>` : ''}
+                      </div>
+                      <div class="tiny-muted">Primary: <strong>${esc(primary?.name || 'Unlisted')}</strong> (${w.livingStreakWeeks || 0}w)</div>
                       <div class="tiny-muted">Worth: ${w.listed ? fmtCompactRs(w.lastPrice * w.totalShares) : `IPO W${w.ipoWeek}`} · Appeal ${computeAppeal(w).toFixed(0)}</div>
                     </div>
                   </div>
@@ -939,6 +989,7 @@ export class FamilyIpoApp {
                     <div>
                       <div class="badge-row">
                         <strong>${esc(man.name)}</strong>
+                        ${man.culture ? `<span class="badge badge-culture">${esc(man.culture)}</span>` : ''}
                         ${
                           man.isPlayer
                             ? '<span class="badge badge-green">YOU</span>'
@@ -960,7 +1011,7 @@ export class FamilyIpoApp {
                 ${
                   isExp
                     ? `<div class="man-expand">
-                        <div class="tiny-muted">Volume: ${fmtCompactRs(man.stats.totalVolume)} · Realized PnL: ${fmtCompactRs(man.stats.realizedPnl)} · Debt: ${fmtCompactRs(fin.liabilitiesValue)}</div>
+                        <div class="tiny-muted">Volume: ${fmtCompactRs(man.stats.totalVolume)} · Realized PnL: ${fmtCompactRs(man.stats.realizedPnl)} · Care Spent: ${fmtCompactRs(man.stats.careSpentPaise || 0)} · Debt: ${fmtCompactRs(fin.liabilitiesValue)}</div>
                         <div class="expand-stakes">
                           ${
                             heldList.length > 0
@@ -1240,12 +1291,19 @@ export class FamilyIpoApp {
     this.rootEl.querySelectorAll('[data-open-woman]').forEach((el) =>
       el.addEventListener('click', (e) => {
         e.stopPropagation();
-        openWomanModal(state, el.dataset.openWoman, {
+        if (this.activeWomanModal) {
+          this.activeWomanModal.close();
+          this.activeWomanModal = null;
+        }
+        this.activeWomanModal = openWomanModal(state, el.dataset.openWoman, {
           onMutate: () => {
             this.saveGame();
             this.refreshTopbarOnly();
           },
-          onClose: () => this.renderGame(),
+          onClose: () => {
+            this.activeWomanModal = null;
+            this.renderGame();
+          },
         });
       })
     );
@@ -1278,6 +1336,19 @@ export class FamilyIpoApp {
         this.flashToast(
           res.ok ? `${res.action.name} completed for ${target.name}.` : res.reason,
           res.ok
+        );
+      })
+    );
+
+    this.rootEl.querySelectorAll('[data-fin-autocare]').forEach((chk) =>
+      chk.addEventListener('change', () => {
+        const target = state.womenById[this.careTargetId];
+        const added = toggleWomanAutoCare(target, chk.dataset.finAutocare);
+        this.saveGame();
+        this.renderGame();
+        this.flashToast(
+          added ? 'Added to weekly Auto-Care.' : 'Removed from Auto-Care.',
+          true
         );
       })
     );

@@ -7,6 +7,7 @@ import {
 import {
   resolveManWeeklyFinances,
   resolveWomanWeeklyAttributes,
+  runPlayerAutoCare,
 } from './careAndFinance.js';
 import { generateWeeklyEvents, scheduleNextRandomIpo } from './events.js';
 import {
@@ -53,6 +54,9 @@ export function advanceWeek(state) {
     w.weekVolumeShares = 0;
     w.weekVolumePaise = 0;
   }
+
+  // Execute player's ticked Auto-Care actions using remaining slots/cash of the closing week
+  const autoCareExecuted = runPlayerAutoCare(state);
 
   // Advance week counter
   state.week += 1;
@@ -165,6 +169,7 @@ export function advanceWeek(state) {
     week: state.week,
     phase: state.phase,
     pendingIpoWomanIds: [...pendingIpos],
+    autoCareExecuted,
     conservation: check,
   };
 }

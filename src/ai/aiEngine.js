@@ -244,6 +244,11 @@ function evaluateWomanForAi(state, man, woman, myPrimaryCount, rng) {
     unrealizedGain = (price - myHold.avgCostPaise) / myHold.avgCostPaise;
   }
 
+  const isSoaring =
+    vsMa4 >= 0.05 ||
+    unrealizedGain >= 0.10 ||
+    (woman.ipoPrice > 0 && price >= woman.ipoPrice * 1.15);
+
   let buyScore = 0;
   let sellScore = 0;
   let maxBuyMult = 1.01;
@@ -253,25 +258,36 @@ function evaluateWomanForAi(state, man, woman, myPrimaryCount, rng) {
     case 'VALUE': {
       buyScore = discount * 2.6 + careBonus;
       sellScore = -discount * 2.4 + (unrealizedGain > 0.04 ? 0.25 : 0);
+      if (isPrimary && isSoaring && man.cash < 2_50_000 * PAISE_PER_RS) {
+        sellScore = Math.max(sellScore, 0.14);
+      }
       maxBuyMult = Math.min(1.045, 1 + Math.max(0, discount) * 0.65);
       aggressiveCross = discount > 0.045;
       break;
     }
     case 'SWING': {
-      // Mean reversion + active profit-taking on rallies
+      // Mean reversion + heavy profit booking when price soars
       buyScore = -vsMa4 * 2.8 + (weeklyChg < -0.01 ? 0.28 : 0) + discount * 1.1;
-      sellScore = vsMa4 * 2.5 + (weeklyChg > 0.012 ? 0.30 : 0) + (unrealizedGain > 0.025 ? 0.38 : 0);
+      sellScore =
+        vsMa4 * 2.5 +
+        (weeklyChg > 0.012 ? 0.30 : 0) +
+        (unrealizedGain > 0.025 ? 0.38 : 0) +
+        (isSoaring ? 0.45 : 0);
       if (unrealizedGain < -0.07) sellScore += 0.28; // disciplined stop-loss
       maxBuyMult = 1.022;
       aggressiveCross = buyScore > 0.28;
       break;
     }
     case 'LONG_TERM': {
-      // Long-term accumulators steadily bid on quality/cared women and rarely exit
+      // Long-term accumulators hold primary tightly; on heavy soar only trim excess to fund care
       const quality = (woman.attributes.education + woman.attributes.health) / 200;
       const youth = woman.age <= 32 ? 0.16 : -0.08;
       buyScore = quality * 0.32 + youth + discount * 1.8 + careBonus;
-      sellScore = discount < -0.14 || unrealizedGain > 0.22 ? 0.35 : -0.25;
+      if (isPrimary && isSoaring && (man.cash < 2_50_000 * PAISE_PER_RS || vsMa4 >= 0.06)) {
+        sellScore = 0.14; // trim small safe buffer above #2 to fund care
+      } else {
+        sellScore = !isPrimary && (discount < -0.14 || unrealizedGain > 0.22) ? 0.35 : -0.25;
+      }
       maxBuyMult = 1.015;
       aggressiveCross = discount > 0.06;
       break;
@@ -287,7 +303,13 @@ function evaluateWomanForAi(state, man, woman, myPrimaryCount, rng) {
         careBonus +
         (takeoverPossible ? 0.65 : 0) +
         (isPrimary && myPct < 0.24 ? 0.30 : 0);
-      sellScore = isPrimary ? -0.50 : discount < -0.06 || unrealizedGain > 0.05 ? 0.32 : 0.08;
+      sellScore = isPrimary
+        ? isSoaring && man.cash < 1_80_000 * PAISE_PER_RS
+          ? 0.12
+          : -0.50
+        : discount < -0.06 || unrealizedGain > 0.05
+        ? 0.32
+        : 0.08;
       maxBuyMult = takeoverPossible ? 1.048 : 1.03;
       aggressiveCross = buyScore > 0.32;
       break;
@@ -301,7 +323,8 @@ function evaluateWomanForAi(state, man, woman, myPrimaryCount, rng) {
         -catalyst * 0.65 +
         (weeklyChg < -0.015 ? 0.25 : 0) -
         discount * 1.4 +
-        (unrealizedGain > 0.03 ? 0.32 : 0);
+        (unrealizedGain > 0.03 ? 0.32 : 0) +
+        (isSoaring ? 0.35 : 0);
       maxBuyMult = 1.04;
       aggressiveCross = buyScore > 0.26;
       break;
@@ -311,7 +334,13 @@ function evaluateWomanForAi(state, man, woman, myPrimaryCount, rng) {
       const trophyTakeover =
         !isPrimary && canAddPrimary && appeal > 64 && gapCost < man.cash * 0.80;
       buyScore = trophy * 0.65 + discount * 1.2 + careBonus + (trophyTakeover ? 0.55 : 0);
-      sellScore = isPrimary ? -0.75 : appeal < 48 || discount < -0.08 ? 0.36 : 0.02;
+      sellScore = isPrimary
+        ? isSoaring && man.cash < 2_50_000 * PAISE_PER_RS
+          ? 0.10
+          : -0.75
+        : appeal < 48 || discount < -0.08
+        ? 0.36
+        : 0.02;
       maxBuyMult = trophyTakeover ? 1.048 : 1.032;
       aggressiveCross = buyScore > 0.34;
       break;
@@ -430,28 +459,41 @@ export function runAiWeeklyDecisions(state, rng) {
       .sort((a, b) => b.sellScore - a.sellScore);
 
     let sellsPlaced = 0;
+    let soldToFundCare = false;
     for (const s of sellCandidates) {
       if (sellsPlaced >= 3) break;
-      const sellFraction = s.isPrimary
-        ? 0.06
-        : Math.min(0.65, 0.14 + Math.max(0, s.sellScore) * 0.45);
+      const isSwingSeller = man.type === 'SWING' || man.type === 'SPECULATOR';
+      const sellFraction =
+        s.isPrimary && !isSwingSeller
+          ? 0.05
+          : Math.min(0.75, 0.16 + Math.max(0, s.sellScore) * 0.50);
 
       let maxSafeSell = s.freeShares;
-      if (s.isPrimary) {
+      if (s.isPrimary && !isSwingSeller) {
+        // Non-swing primary holders (Long-Term, Value, Elite, Aggressive) NEVER sell below #2 + safety buffer
         let second = 0;
         for (const other of state.men) {
           if (other.id === man.id) continue;
           const os = getOwnedShares(other, s.woman.id);
           if (os > second) second = os;
         }
-        maxSafeSell = Math.max(0, s.myShares - second - 600);
+        const safetyBuffer = Math.max(600, Math.floor(s.woman.totalShares * 0.015));
+        maxSafeSell = Math.max(0, s.myShares - second - safetyBuffer);
       }
 
       const qty = Math.min(maxSafeSell, Math.floor(s.freeShares * sellFraction));
       if (qty >= 100) {
         const res = placeLimitSell(state, man.id, s.woman.id, s.targetSellPrice, qty);
-        if (res.ok) sellsPlaced++;
+        if (res.ok) {
+          sellsPlaced++;
+          if (s.isPrimary && res.filledQty > 0) soldToFundCare = true;
+        }
       }
+    }
+
+    // If a primary man just trimmed soaring shares to raise cash, immediately fund more care for her
+    if (soldToFundCare) {
+      runAiPrimaryCare(state, man, rng);
     }
 
     // 6. Execute Buys (long-term accumulation, swing dips, aggressive sweeps)

@@ -53,6 +53,11 @@ export function performCareAction(state, man, woman, actionId) {
   }
   if (act.cashPaise > 0) {
     recordExternalOutflow(state, man, act.cashPaise, 'care');
+    if (man.stats) {
+      man.stats.careSpentPaise = (man.stats.careSpentPaise || 0) + act.cashPaise;
+      man.stats.weeklyCareSpentPaise = (man.stats.weeklyCareSpentPaise || 0) + act.cashPaise;
+    }
+    woman.totalCareInvestedPaise = (woman.totalCareInvestedPaise || 0) + act.cashPaise;
   }
 
   const deltas = {};
@@ -107,7 +112,52 @@ export function performCareAction(state, man, woman, actionId) {
 }
 
 /**
- * Weekly natural attribute drift, aging tick, neglect decay, and careVelocity update.
+ * Toggle an action in a woman's Auto-Care schedule.
+ */
+export function toggleWomanAutoCare(woman, actionId) {
+  if (!woman) return false;
+  if (!Array.isArray(woman.autoCare)) woman.autoCare = [];
+  const idx = woman.autoCare.indexOf(actionId);
+  if (idx === -1) {
+    woman.autoCare.push(actionId);
+    return true;
+  }
+  woman.autoCare.splice(idx, 1);
+  return false;
+}
+
+/**
+ * Execute ticked Auto-Care actions for all women where the player is Primary/Pre-IPO,
+ * respecting remaining weekly action slots (7 max) and available cash.
+ */
+export function runPlayerAutoCare(state) {
+  const player = state.men[0];
+  const executed = [];
+
+  for (const w of state.women) {
+    if (!w.autoCare || w.autoCare.length === 0) continue;
+    const isEligible = w.livingWithId === player.id && (!w.listed || w.primaryId === player.id);
+    if (!isEligible) continue;
+
+    for (const actId of w.autoCare) {
+      const res = performCareAction(state, player, w, actId);
+      if (res.ok) {
+        executed.push({
+          womanId: w.id,
+          womanName: w.name,
+          actionId: actId,
+          actionName: res.action.name,
+          costPaise: res.action.cashPaise,
+        });
+      }
+    }
+  }
+  return executed;
+}
+
+/**
+ * Weekly natural attribute drift, aging tick, neglect decay, careVelocity,
+ * and relationship progression milestones (10W surname + 25W culture).
  */
 export function resolveWomanWeeklyAttributes(state, woman, rng) {
   const attrs = woman.attributes;
@@ -116,6 +166,63 @@ export function resolveWomanWeeklyAttributes(state, woman, rng) {
   // Update smoothed careVelocity (-1 to +3) for AI & Authority signals
   const prevVel = woman.careVelocity || 0;
   woman.careVelocity = Number((prevVel * 0.65 + (cared - 0.6) * 0.35).toFixed(3));
+
+  // Relationship streak & acclimatization with current Primary man
+  if (woman.livingWithId) {
+    woman.livingStreakWeeks = (woman.livingStreakWeeks || 0) + 1;
+    if (woman.livingStreakWeeks >= 10) {
+      // Used to living with him -> lower baseline stress & stronger loyalty
+      attrs.stress = Math.max(5, attrs.stress - 1.8);
+      attrs.loyalty = Math.min(100, (attrs.loyalty || 60) + 0.8);
+    }
+
+    const pMan = state.menById[woman.livingWithId];
+    if (pMan) {
+      // 10W + low stress milestone: takes primary man's surname
+      if (
+        woman.livingStreakWeeks >= 10 &&
+        attrs.stress <= 45 &&
+        !woman.tookPrimarySurname
+      ) {
+        const pSurname = pMan.name.trim().split(/\s+/).pop();
+        const first = woman.firstName || woman.name.split(/\s+/)[0];
+        if (pSurname && first) {
+          woman.name = `${first} ${pSurname}`;
+        }
+        woman.tookPrimarySurname = true;
+        attrs.loyalty = Math.min(100, (attrs.loyalty || 60) + 8);
+        attrs.mood = Math.min(100, (attrs.mood || 60) + 5);
+        attrs.stress = Math.max(5, attrs.stress - 5);
+        state.news.unshift({
+          week: state.week,
+          category: 'MILESTONE',
+          womanId: woman.id,
+          title: `${first} Adopted ${pMan.name}'s Surname`,
+          body: `After ${woman.livingStreakWeeks} peaceful weeks with ${pMan.name}, she took the surname ${pSurname}.`,
+        });
+      }
+
+      // 25W milestone: adopts/retains primary man's Indian heritage culture
+      if (
+        woman.livingStreakWeeks >= 25 &&
+        !woman.adoptedPrimaryCulture &&
+        pMan.culture
+      ) {
+        woman.culture = pMan.culture;
+        woman.adoptedPrimaryCulture = true;
+        attrs.loyalty = Math.min(100, (attrs.loyalty || 60) + 10);
+        attrs.charm = Math.min(100, (attrs.charm || 60) + 3);
+        attrs.mood = Math.min(100, (attrs.mood || 60) + 6);
+        state.news.unshift({
+          week: state.week,
+          category: 'CULTURE',
+          womanId: woman.id,
+          title: `${woman.name} Embraced ${pMan.culture} Heritage`,
+          body: `After 25 weeks together, ${woman.name} adopted ${pMan.name}'s ${pMan.culture} traditions.`,
+        });
+      }
+    }
+  }
 
   // Neglect effects if 0 care actions this week
   if (cared === 0) {
@@ -359,9 +466,13 @@ export function redeemDebtShares(state, man, womanId, qty) {
  * with zero bankruptcy wipeout per GDD 7.5).
  */
 export function resolveManWeeklyFinances(state, man) {
+  let weekIncome = 0;
+  let weekInterestPaid = 0;
+
   // 1. Job salary & gentle wage growth
   if (man.job) {
     recordExternalInflow(state, man, man.job.weeklySalaryPaise, 'salary');
+    weekIncome += man.job.weeklySalaryPaise;
     man.job.weeklySalaryPaise = Math.round(
       man.job.weeklySalaryPaise * (1 + (man.job.growthRate || 0))
     );
@@ -370,6 +481,7 @@ export function resolveManWeeklyFinances(state, man) {
   // 2. Business income (if any)
   if (man.business && man.business.weeklyIncomePaise > 0) {
     recordExternalInflow(state, man, man.business.weeklyIncomePaise, 'business');
+    weekIncome += man.business.weeklyIncomePaise;
   }
 
   // 3. Bond weekly coupons & maturity
@@ -378,6 +490,7 @@ export function resolveManWeeklyFinances(state, man) {
     const coupon = Math.round(b.principalPaise * b.couponRate);
     if (coupon > 0) {
       recordExternalInflow(state, man, coupon, 'bond_coupon');
+      weekIncome += coupon;
     }
     b.remainingWeeks -= 1;
     if (b.remainingWeeks <= 0) {
@@ -397,24 +510,25 @@ export function resolveManWeeklyFinances(state, man) {
     if (fd.remainingWeeks <= 0) {
       man.cash += fd.principalPaise; // principal returns (0 net liquid delta)
       recordExternalInflow(state, man, fd.accruedInterestPaise, 'fd_interest');
+      weekIncome += fd.accruedInterestPaise;
       man.fds.splice(i, 1);
     }
   }
 
-  // 5. Living expenses & house maintenance (cannot force negative cash; unpaid accrues as emergency credit)
-  const householdMembers = state.women.filter(
-    (w) => w.livingWithId === man.id
-  ).length;
+  // 5. Living expenses & woman upkeep + house maintenance
+  const householdWomen = state.women.filter((w) => w.livingWithId === man.id);
+  const womanUpkeep = householdWomen.reduce((sum, w) => {
+    const appeal = (w.attributes.looks + w.attributes.charm) / 2;
+    return sum + 3_000 * PAISE_PER_RS + Math.round(appeal * 35) * PAISE_PER_RS;
+  }, 0);
   const livingCost =
     (man.weeklyLivingBasePaise || 6_000 * PAISE_PER_RS) +
-    householdMembers * (3_000 * PAISE_PER_RS) +
+    womanUpkeep +
     (man.house?.maintenanceWeeklyPaise || 1_500 * PAISE_PER_RS);
 
   const ensureCashFor = (neededPaise) => {
     if (man.cash >= neededPaise) return true;
-    // Try redeeming FDs early without penalty if needed, or take emergency debt
     const shortfall = neededPaise - man.cash;
-    // Convert shortfall into emergency credit line (0 net liquid delta: cash += shortfall, loan += shortfall)
     man.cash += shortfall;
     man.loans.push({
       id: `EMG_${++state.nextSeq}`,
@@ -446,8 +560,8 @@ export function resolveManWeeklyFinances(state, man) {
 
     const totalDue = principalDue + interest;
     if (man.cash >= totalDue) {
-      // Pay both interest and principal cleanly
       recordExternalOutflow(state, man, interest, 'loan_interest');
+      weekInterestPaid += interest;
       man.cash -= principalDue;
       loan.remainingPrincipalPaise -= principalDue;
       loan.remainingWeeks = Math.max(0, loan.remainingWeeks - 1);
@@ -455,23 +569,29 @@ export function resolveManWeeklyFinances(state, man) {
         man.loans.splice(i, 1);
       }
     } else if (man.cash >= interest) {
-      // Pay interest only, defer principal (extend term)
       recordExternalOutflow(state, man, interest, 'loan_interest');
+      weekInterestPaid += interest;
       const partialP = Math.min(principalDue, man.cash);
       if (partialP > 0) {
         man.cash -= partialP;
         loan.remainingPrincipalPaise -= partialP;
       }
     } else {
-      // Capitalize unpaid interest into principal (0 net liquid delta? Wait:
-      // if interest is capitalized into loan.remainingPrincipalPaise, netLiquid drops by interest!
-      // So record interest as external outflow & capitalize identically:
-      // man.cash += interest - interest -> 0 change to cash, loan += interest -> netLiquid drops by interest,
-      // and flowTracker.externalOutflow += interest! Exact conservation!)
       loan.remainingPrincipalPaise += interest;
+      weekInterestPaid += interest;
       state.flowTracker.externalOutflow += interest;
       state.flowTracker.byCategory.loan_interest =
         (state.flowTracker.byCategory.loan_interest || 0) + interest;
     }
+  }
+
+  if (man.stats) {
+    const careThisWeek = man.stats.weeklyCareSpentPaise || 0;
+    man.stats.lastWeekIncomePaise = weekIncome;
+    man.stats.lastWeekUpkeepPaise = livingCost;
+    man.stats.lastWeekCarePaise = careThisWeek;
+    man.stats.lastWeekNetCashFlowPaise =
+      weekIncome - livingCost - careThisWeek - weekInterestPaid;
+    man.stats.weeklyCareSpentPaise = 0;
   }
 }

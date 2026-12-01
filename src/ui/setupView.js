@@ -1,3 +1,4 @@
+import { INDIAN_CULTURES } from '../engine/constants.js';
 import {
   BG_STYLES,
   EYE_COLORS,
@@ -61,12 +62,14 @@ export function createDefaultSetupModel() {
     player: {
       name: 'Aarav Mehta',
       age: 37,
+      culture: INDIAN_CULTURES[0],
       traits: deriveTraitsFromSeed('player_default', 'male'),
       photo: null,
     },
     wife: {
       name: 'Meera Mehta',
       age: 35,
+      culture: INDIAN_CULTURES[0],
       traits: deriveTraitsFromSeed('wife_default', 'female'),
       photo: null,
     },
@@ -216,6 +219,18 @@ export function mountSetupView(container, model, { hasSave, onLoadSave, onStartG
                   <span>Age (${activeKey === 'daughter' ? '18–26' : activeKey === 'wife' ? '24–46' : '24–58'})</span>
                   <input type="number" id="char-age-input" value="${char.age}" min="${activeKey === 'daughter' ? 18 : 24}" max="${activeKey === 'daughter' ? 26 : 58}" />
                 </label>
+                ${
+                  activeKey !== 'daughter'
+                    ? `<label class="field-box">
+                        <span>Indian Heritage / Culture</span>
+                        <select id="char-culture-select">
+                          ${INDIAN_CULTURES.map(
+                            (c) => `<option value="${esc(c)}" ${char.culture === c ? 'selected' : ''}>${esc(c)}</option>`
+                          ).join('')}
+                        </select>
+                      </label>`
+                    : ''
+                }
                 <div class="photo-btn-row">
                   <label class="btn btn-secondary btn-sm upload-label">
                     Upload Photo
@@ -294,6 +309,10 @@ export function mountSetupView(container, model, { hasSave, onLoadSave, onStartG
       render();
     });
 
+    container.querySelector('#char-culture-select')?.addEventListener('change', (e) => {
+      char.culture = e.target.value;
+    });
+
     container.querySelector('#btn-rand-face')?.addEventListener('click', () => {
       char.traits = deriveTraitsFromSeed(
         `${activeKey}_${Date.now()}_${Math.random()}`,
@@ -333,10 +352,12 @@ export function mountSetupView(container, model, { hasSave, onLoadSave, onStartG
         includeDaughter: model.includeDaughter,
         playerName: model.player.name.trim() || 'Aarav Mehta',
         playerAge: model.player.age,
+        playerCulture: model.player.culture,
         playerTraits: { ...model.player.traits },
         playerPhoto: model.player.photo,
         wifeName: model.wife.name.trim() || 'Meera Mehta',
         wifeAge: model.wife.age,
+        wifeCulture: model.wife.culture,
         wifeTraits: { ...model.wife.traits },
         wifePhoto: model.wife.photo,
         daughterName: model.daughter.name.trim() || 'Ananya Mehta',

@@ -71,6 +71,25 @@ export function recomputePrimaryHolder(state, woman, currentWeek = state.week) {
     woman.primaryId = bestManId;
     woman.livingWithId = bestManId;
     woman.primarySinceWeek = currentWeek;
+
+    if (prevPrimaryId && prevPrimaryId !== bestManId) {
+      // Moving to a new primary man resets streak/milestones and spikes stress
+      woman.livingStreakWeeks = 0;
+      woman.tookPrimarySurname = false;
+      woman.adoptedPrimaryCulture = false;
+      woman.autoCare = [];
+      if (woman.attributes) {
+        woman.attributes.stress = Number(
+          Math.min(100, (woman.attributes.stress || 20) + 18).toFixed(2)
+        );
+        woman.attributes.mood = Number(
+          Math.max(10, (woman.attributes.mood || 60) - 10).toFixed(2)
+        );
+        woman.attributes.loyalty = Number(
+          Math.max(15, (woman.attributes.loyalty || 60) - 12).toFixed(2)
+        );
+      }
+    }
   } else if (!bestManId) {
     woman.primaryId = null;
   }

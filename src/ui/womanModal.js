@@ -11,6 +11,7 @@ import {
   issueDebtShares,
   performCareAction,
   redeemDebtShares,
+  toggleWomanAutoCare,
 } from '../engine/careAndFinance.js';
 import {
   cancelOrder,
@@ -163,6 +164,7 @@ export function openWomanModal(state, womanId, { onMutate, onClose }) {
                 ${woman.role === 'WIFE' ? '<span class="badge badge-gold">WIFE</span>' : ''}
                 ${woman.role === 'DAUGHTER' ? '<span class="badge badge-purple">DAUGHTER</span>' : ''}
                 ${isPlayerPrimary ? '<span class="badge badge-green">YOUR PRIMARY</span>' : ''}
+                ${woman.culture ? `<span class="badge badge-culture">${esc(woman.culture)}</span>` : ''}
                 ${!woman.listed ? `<span class="badge badge-warn">IPO WEEK ${woman.ipoWeek}</span>` : ''}
               </div>
               <h2 class="modal-title">${esc(woman.name)} <span class="muted-age">· Age ${woman.age}</span></h2>
@@ -171,7 +173,7 @@ export function openWomanModal(state, womanId, { onMutate, onClose }) {
                 ${
                   woman.listed
                     ? ` · Cap <strong>${fmtCompactRs(marketCap)}</strong> · Shares <strong>${woman.totalShares.toLocaleString()}</strong>`
-                    : ' · Currently in Household Prep'
+                    : ' · Household Prep'
                 }
               </div>
             </div>
@@ -212,7 +214,12 @@ export function openWomanModal(state, womanId, { onMutate, onClose }) {
                     <div>
                       <strong>${esc(primaryMan.name)}</strong>
                       ${primaryMan.isPlayer ? '<span class="badge badge-green">YOU</span>' : `<span class="badge badge-slate">${esc(primaryMan.type)}</span>`}
-                      <div class="tiny-muted">Primary since Week ${woman.primarySinceWeek || 1}</div>
+                      ${primaryMan.culture ? `<span class="badge badge-culture">${esc(primaryMan.culture)}</span>` : ''}
+                      <div class="tiny-muted">
+                        With him: <strong>${woman.livingStreakWeeks || 0}w</strong> (since W${woman.primarySinceWeek || 1})
+                        ${woman.tookPrimarySurname ? ' · <span class="pos">10W Surname ✓</span>' : ` · 10W Surname (${Math.max(0, 10 - (woman.livingStreakWeeks || 0))}w)`}
+                        ${woman.adoptedPrimaryCulture ? ' · <span class="pos">25W Culture ✓</span>' : ` · 25W Culture (${Math.max(0, 25 - (woman.livingStreakWeeks || 0))}w)`}
+                      </div>
                     </div>
                   </div>`
                 : `<div class="tiny-muted">Bond Authority Custody</div>`
@@ -450,11 +457,20 @@ export function openWomanModal(state, womanId, { onMutate, onClose }) {
                     ${CARE_ACTIONS.filter((a) => !a.postIpoOnly || woman.listed)
                       .map((a) => {
                         const chk = canPerformCare(state, player, woman, a.id);
+                        const isAuto = (woman.autoCare || []).includes(a.id);
                         return `
-                          <button type="button" class="care-btn ${chk.ok ? '' : 'disabled'}" data-care-id="${a.id}" ${chk.ok ? '' : 'disabled'}>
-                            <div class="care-btn-top"><strong>${esc(a.name)}</strong><span>${a.slots}s · ${fmtCompactRs(a.cashPaise)}</span></div>
-                            <div class="care-btn-note">${esc(a.note)}</div>
-                          </button>
+                          <div class="care-card-wrap ${isAuto ? 'auto-active' : ''}">
+                            <button type="button" class="care-btn ${chk.ok ? '' : 'disabled'}" data-care-id="${a.id}" ${chk.ok ? '' : 'disabled'}>
+                              <div class="care-btn-top"><strong>${esc(a.name)}</strong><span>${a.slots}s · ${fmtCompactRs(a.cashPaise)}</span></div>
+                              <div class="care-btn-note">${esc(a.note)}</div>
+                            </button>
+                            <div class="auto-care-bar">
+                              <label class="auto-check-label">
+                                <input type="checkbox" data-modal-autocare="${a.id}" ${isAuto ? 'checked' : ''} />
+                                Auto every week
+                              </label>
+                            </div>
+                          </div>
                         `;
                       })
                       .join('')}
@@ -593,7 +609,17 @@ export function openWomanModal(state, womanId, { onMutate, onClose }) {
         render();
       })
     );
+
+    // Auto-care checkboxes
+    overlay.querySelectorAll('[data-modal-autocare]').forEach((chk) =>
+      chk.addEventListener('change', () => {
+        toggleWomanAutoCare(woman, chk.dataset.modalAutocare);
+        onMutate();
+        render();
+      })
+    );
   };
 
   render();
+  return { refresh: render, close };
 }

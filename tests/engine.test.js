@@ -4,14 +4,13 @@ import assert from 'node:assert/strict';
 import {
   AUTHORITY_ID,
   LAKH_PAISE,
-  PAISE_PER_RS,
-  PLAYER_ID,
 } from '../src/engine/constants.js';
 import {
   ensureHolding,
   getOwnedShares,
   verifyConservation,
 } from '../src/engine/accounting.js';
+import { toggleWomanAutoCare } from '../src/engine/careAndFinance.js';
 import { enforcePrimaryCap, runBookBuildingIpo, valuateWomanForIpo } from '../src/engine/ipo.js';
 import {
   cancelOrder,
@@ -26,6 +25,7 @@ import {
   recomputePrimaryHolder,
 } from '../src/engine/primaryResolver.js';
 import { SeededRNG } from '../src/engine/rng.js';
+import { advanceWeek, resolvePendingIpos } from '../src/engine/turnEngine.js';
 import { estimateWorthPaise, solveShareSplit } from '../src/engine/worth.js';
 import { createGameState } from '../src/engine/worldGen.js';
 
@@ -84,13 +84,11 @@ test('Order book: price-time priority, partial fills, cancel, pending buy outsid
   const m2 = state.men[2];
   const m3 = state.men[3];
 
-  // Clear existing orders & standardize price for clean test
   w.orderBook.buys = [];
   w.orderBook.sells = [];
-  w.lastPrice = 1000; // 10.00 rs
-  w.weekOpenPrice = 1000; // band: [950, 1050]
+  w.lastPrice = 1000;
+  w.weekOpenPrice = 1000;
 
-  // Give m1 free shares to sell and top up m2/m3 via initialNetLiquid adjustment (test setup)
   ensureHolding(m1, w.id).shares += 1000;
   w.totalShares += 1000;
   const addCash2 = 5_000_000 - m2.cash;
@@ -99,13 +97,11 @@ test('Order book: price-time priority, partial fills, cancel, pending buy outsid
   m3.cash = 5_000_000;
   state.flowTracker.initialNetLiquid += addCash2 + addCash3;
 
-  // m1 lists two sells: 300 @ 1020, 400 @ 1000
   const s1 = placeLimitSell(state, m1.id, w.id, 1020, 300);
   const s2 = placeLimitSell(state, m1.id, w.id, 1000, 400);
   assert.equal(s1.ok, true);
   assert.equal(s2.ok, true);
 
-  // m2 places limit buy for 500 @ 1025 -> should fill 400 @ 1000 first (best price), then 100 @ 1020
   const b1 = placeLimitBuy(state, m2.id, w.id, 1025, 500);
   assert.equal(b1.ok, true);
   assert.equal(b1.filledQty, 500);
@@ -115,29 +111,23 @@ test('Order book: price-time priority, partial fills, cancel, pending buy outsid
   assert.equal(b1.trades[1].pricePaise, 1020);
   assert.equal(b1.trades[1].qty, 100);
 
-  // Remaining sell is 200 @ 1020
   assert.equal(w.orderBook.sells.length, 1);
   assert.equal(w.orderBook.sells[0].remainingQty, 200);
 
-  // m3 places buy for 300 @ 1060 (above +5% band 1050):
-  // Should fill resting 200 @ 1020 (within band) and leave 100 pending
   const b2 = placeLimitBuy(state, m3.id, w.id, 1060, 300);
   assert.equal(b2.filledQty, 200);
   assert.equal(b2.remainingQty, 100);
 
-  // m1 places sell for 100 @ 1060 (outside band 1050) -> stays pending!
   const s3 = placeLimitSell(state, m1.id, w.id, 1060, 100);
   assert.equal(s3.filledQty, 0);
   assert.equal(s3.remainingQty, 100);
 
-  // Next week circuit band shifts up around 1020 -> [969, 1071]; pending orders now match!
   w.weekOpenPrice = 1020;
   const deferredTrades = matchOrderBook(state, w);
   assert.equal(deferredTrades.length, 1);
   assert.equal(deferredTrades[0].qty, 100);
   assert.equal(deferredTrades[0].pricePaise, 1060);
 
-  // Cancel test: place buy and cancel -> cash restored cleanly
   const cashBefore = m2.cash;
   const b3 = placeLimitBuy(state, m2.id, w.id, 980, 150);
   assert.ok(m2.cash < cashBefore);
@@ -145,7 +135,6 @@ test('Order book: price-time priority, partial fills, cancel, pending buy outsid
   assert.equal(m2.cash, cashBefore);
   assert.equal(m2.reservedCash, 0);
 
-  // Market buy test
   placeLimitSell(state, m1.id, w.id, 1030, 50);
   const mb = placeMarketBuy(state, m2.id, w.id, 50);
   assert.equal(mb.ok, true);
@@ -166,7 +155,6 @@ test('Primary resolver: Authority ignored, ties keep incumbent, gifted shares & 
   const m2 = state.men[2];
   const m3 = state.men[3];
 
-  // Reset holdings cleanly
   state.authority.holdings[w.id] = { shares: 500_000, lockedShares: 0, avgCostPaise: 100, giftedFrom: {} };
   for (const m of state.men) {
     m.holdings[w.id] = { shares: 0, lockedShares: 0, avgCostPaise: 0, giftedFrom: {} };
@@ -174,24 +162,20 @@ test('Primary resolver: Authority ignored, ties keep incumbent, gifted shares & 
   w.totalShares = 800_000;
   w.primaryId = null;
 
-  // Authority holds 500k (62.5%), m1 holds 160k, m2 holds 140k -> Authority MUST be ignored, m1 is primary!
   m1.holdings[w.id].shares = 160_000;
   m2.holdings[w.id].shares = 140_000;
   recomputePrimaryHolder(state, w, 1);
   assert.equal(w.primaryId, m1.id);
 
-  // Tie: m2 gets 20k from Authority -> both m1 & m2 at 160k -> incumbent m1 retains primary!
   state.authority.holdings[w.id].shares = 480_000;
   m2.holdings[w.id].shares = 160_000;
   recomputePrimaryHolder(state, w, 2);
   assert.equal(w.primaryId, m1.id);
 
-  // Floated-not-bought rule: m1 lists 100k shares for sale -> lockedShares=100k, STILL primary until bought!
   placeLimitSell(state, m1.id, w.id, 2000, 100_000);
   recomputePrimaryHolder(state, w, 2);
   assert.equal(w.primaryId, m1.id);
 
-  // Gift shares rule: m1 gifts 50k of his remaining 60k shares to m3 -> control stays with m1!
   const gOk = giftShares(state, m1, m3, w.id, 50_000);
   assert.equal(gOk, true);
   recomputePrimaryHolder(state, w, 2);
@@ -208,13 +192,11 @@ test('Forced 4th-primary liquidation triggers and restores <= 3 primaries with e
   const targetMan = state.men[1];
   const listed = state.women.filter((w) => w.listed);
 
-  // Give buyer deep liquidity in the 4th woman so liquidation slices can fill cleanly
   const buyer = state.men[2];
   const topUp = 500_000_000;
   buyer.cash += topUp;
   state.flowTracker.initialNetLiquid += topUp;
 
-  // Make targetMan primary of 4 women artificially while preserving totalShares
   for (let i = 0; i < 4; i++) {
     const w = listed[i];
     const prevP = state.menById[w.primaryId];
@@ -226,7 +208,6 @@ test('Forced 4th-primary liquidation triggers and restores <= 3 primaries with e
     }
   }
 
-  // Put resting bids on 4th woman so forced sell slices absorb cleanly
   const fourth = listed[3];
   placeLimitBuy(state, buyer.id, fourth.id, fourth.lastPrice, Math.floor(fourth.totalShares * 0.45));
 
@@ -270,4 +251,109 @@ test('Book-building IPO clears exactly 70% float + 30% Authority', () => {
 
   const cons = verifyConservation(state);
   assert.equal(cons.ok, true, cons.errors.join('; '));
+});
+
+test('Order book never skips highest bidder even when limit > +5% circuit cap', () => {
+  const state = createGameState({
+    seed: 'ob-priority-cap',
+    aiCount: 5,
+    marketWomenCount: 1,
+  });
+  const w = state.women.find((x) => x.listed);
+  const seller = state.men[1];
+  const highBuyer = state.men[2];
+  const lowBuyer = state.men[3];
+
+  w.orderBook.buys = [];
+  w.orderBook.sells = [];
+  w.lastPrice = 1000;
+  w.weekOpenPrice = 1000;
+
+  ensureHolding(seller, w.id).shares += 1000;
+  w.totalShares += 1000;
+
+  const bHigh = placeLimitBuy(state, highBuyer.id, w.id, 1200, 300);
+  const bLow = placeLimitBuy(state, lowBuyer.id, w.id, 1045, 300);
+  assert.equal(bHigh.ok, true);
+  assert.equal(bLow.ok, true);
+
+  const s = placeLimitSell(state, seller.id, w.id, 1040, 300);
+  assert.equal(s.ok, true);
+  assert.equal(s.filledQty, 300);
+  assert.equal(s.trades[0].buyerId, highBuyer.id);
+  assert.equal(s.trades[0].pricePaise, 1050);
+
+  const cons = verifyConservation(state);
+  assert.equal(cons.ok, true, cons.errors.join('; '));
+});
+
+test('Auto-Care deducts funds/slots automatically on Next Week', () => {
+  const state = createGameState({
+    seed: 'autocare-test',
+    playerCulture: 'Gujarati',
+    aiCount: 10,
+    marketWomenCount: 1,
+  });
+  const player = state.men[0];
+  const wife = state.women.find((w) => w.role === 'WIFE');
+
+  toggleWomanAutoCare(wife, 'GYM');
+  toggleWomanAutoCare(wife, 'MAKEUP');
+  const careSpentBefore = player.stats.careSpentPaise || 0;
+
+  const turn = advanceWeek(state);
+  assert.equal(turn.autoCareExecuted.length, 2);
+  assert.ok((player.stats.careSpentPaise || 0) > careSpentBefore);
+  assert.equal(turn.conservation.ok, true);
+});
+
+test('Woman progression: primary change spikes stress; 10W low-stress surname & 25W culture adoption', () => {
+  const state = createGameState({
+    seed: 'culture-progress-test',
+    playerCulture: 'Gujarati',
+    aiCount: 5,
+    marketWomenCount: 1,
+  });
+  const w = state.women.find((x) => x.listed);
+  const m1 = state.men[1];
+  const m2 = state.men[2];
+  m2.name = 'Vikram Kulkarni';
+  m2.culture = 'Marathi';
+
+  w.primaryId = m1.id;
+  w.livingWithId = m1.id;
+  w.livingStreakWeeks = 15;
+  w.tookPrimarySurname = true;
+  w.adoptedPrimaryCulture = false;
+  w.attributes.stress = 20;
+
+  for (const m of state.men) {
+    if (m.holdings[w.id]) m.holdings[w.id].shares = 0;
+  }
+  ensureHolding(m2, w.id).shares = Math.floor(w.totalShares * 0.50);
+  recomputePrimaryHolder(state, w, state.week);
+
+  assert.equal(w.primaryId, m2.id);
+  assert.equal(w.livingStreakWeeks, 0);
+  assert.equal(w.tookPrimarySurname, false);
+  assert.equal(w.adoptedPrimaryCulture, false);
+  assert.ok(w.attributes.stress >= 35, 'Stress should increase on primary change');
+
+  w.attributes.stress = 25;
+  for (let i = 0; i < 26; i++) {
+    w.attributes.stress = Math.min(w.attributes.stress, 30);
+    const turn = advanceWeek(state);
+    if (turn.pendingIpoWomanIds.length > 0) {
+      resolvePendingIpos(state, {});
+    }
+    if (w.primaryId !== m2.id) {
+      w.primaryId = m2.id;
+      w.livingWithId = m2.id;
+    }
+  }
+
+  assert.equal(w.tookPrimarySurname, true);
+  assert.ok(w.name.endsWith('Kulkarni'), `Expected Kulkarni surname, got ${w.name}`);
+  assert.equal(w.adoptedPrimaryCulture, true);
+  assert.equal(w.culture, 'Marathi');
 });

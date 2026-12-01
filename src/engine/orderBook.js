@@ -180,7 +180,8 @@ export function matchOrderBook(state, woman, incomingSide = null) {
         if (sell.pricePaise > buy.pricePaise) break; // no cross
         if (buy.manId === sell.manId) continue; // self-trade prevention
 
-        // Determine resting order price (earliest seq sets price, or resting vs incoming)
+        // Determine resting order price clamped to the weekly +/-5% circuit band,
+        // ensuring highest bidder & lowest seller are never skipped due to limit > maxPrice
         const resting =
           incomingSide === 'BUY'
             ? sell
@@ -189,9 +190,9 @@ export function matchOrderBook(state, woman, incomingSide = null) {
             : buy.seq < sell.seq
             ? buy
             : sell;
-        const tradePrice = resting.pricePaise;
+        const tradePrice = Math.max(minPrice, Math.min(maxPrice, resting.pricePaise));
 
-        if (tradePrice < minPrice || tradePrice > maxPrice) {
+        if (sell.pricePaise > tradePrice || buy.pricePaise < tradePrice) {
           continue;
         }
 

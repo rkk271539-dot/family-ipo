@@ -70,6 +70,28 @@ export const AI_TYPES = {
 
 export const AI_TYPE_KEYS = Object.keys(AI_TYPES);
 
+/** Indian Cultural Heritages for men and woman progression */
+export const INDIAN_CULTURES = [
+  'Gujarati',
+  'Marathi',
+  'Punjabi',
+  'Rajasthani',
+  'Bihari',
+  'Uttar Pradeshi (UP)',
+  'Bengali',
+  'Tamil',
+  'Telugu',
+  'Kannadiga',
+  'Malayali',
+  'Haryanvi',
+  'Kashmiri',
+  'Odia',
+  'Assamese',
+  'Sindhi',
+  'Parsi',
+  'Goan',
+];
+
 /** Attribute weights for intrinsic worth score (sum = 1.0) */
 export const ATTR_WEIGHTS = {
   looks: 0.22,
