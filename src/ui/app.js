@@ -29,6 +29,11 @@ import {
   takeLoan,
   toggleWomanAutoCare,
 } from '../engine/careAndFinance.js';
+import {
+  CHAT_QUICK_OPTIONS,
+  canChatWithWoman,
+  sendChatMessage,
+} from '../engine/chatEngine.js';
 import { cancelOrder } from '../engine/orderBook.js';
 import {
   advanceWeek,
@@ -65,12 +70,14 @@ export class FamilyIpoApp {
     this.publicSearch = '';
     this.publicTypeFilter = 'ALL';
     this.expandedManId = null;
+    this.chatWomanId = null;
     this.showDebug = false;
     this.toastMsg = null;
     this.setupModel = createDefaultSetupModel();
   }
 
   init() {
+    window.addEventListener('resize', () => this.syncTopbarHeight());
     this.renderSetup();
   }
 
@@ -82,13 +89,52 @@ export class FamilyIpoApp {
     }
   }
 
-  saveGame() {
+  buildCompactSavePayload() {
+    const s = this.state;
+    // Strip duplicate lookup maps (menById/womenById) and trim bloated histories
+    const compactWomen = s.women.map((w) => ({
+      ...w,
+      priceHistory: (w.priceHistory || []).slice(-90),
+      trades: (w.trades || []).slice(-20),
+      careLog: (w.careLog || []).slice(-12),
+      chatHistory: (w.chatHistory || []).slice(-30),
+    }));
+    return {
+      ...s,
+      menById: undefined,
+      womenById: undefined,
+      women: compactWomen,
+      news: (s.news || []).slice(0, 35),
+      conservationLog: (s.conservationLog || []).slice(-15),
+      marketIndexHistory: (s.marketIndexHistory || []).slice(-120),
+      playerNetWorthHistory: (s.playerNetWorthHistory || []).slice(-120),
+      authority: {
+        ...s.authority,
+        cashHistory: (s.authority.cashHistory || []).slice(-120),
+        recentActions: (s.authority.recentActions || []).slice(0, 25),
+      },
+    };
+  }
+
+  saveGame(showToastMsg = false) {
     if (!this.state) return;
     try {
-      localStorage.setItem(SAVE_KEY, JSON.stringify(this.state));
-      this.flashToast('Game saved locally.', true);
+      const payload = JSON.stringify(this.buildCompactSavePayload());
+      localStorage.removeItem(SAVE_KEY);
+      localStorage.setItem(SAVE_KEY, payload);
+      if (showToastMsg) this.flashToast('Saved cleanly.', true);
     } catch (e) {
-      this.flashToast('Save failed (storage limit).', false);
+      // Fallback: strip custom base64 photos if user uploaded huge photos and retry
+      try {
+        const slim = this.buildCompactSavePayload();
+        slim.men = slim.men.map((m) => ({ ...m, customPhoto: null }));
+        slim.women = slim.women.map((w) => ({ ...w, customPhoto: null, trades: [], priceHistory: (w.priceHistory || []).slice(-30) }));
+        localStorage.removeItem(SAVE_KEY);
+        localStorage.setItem(SAVE_KEY, JSON.stringify(slim));
+        if (showToastMsg) this.flashToast('Saved (compact mode).', true);
+      } catch {
+        if (showToastMsg) this.flashToast('Browser storage full.', false);
+      }
     }
   }
 
@@ -141,9 +187,8 @@ export class FamilyIpoApp {
 
   syncTopbarHeight() {
     const tb = this.rootEl.querySelector('.topbar');
-    const shell = this.rootEl.querySelector('.app-shell');
-    if (tb && shell) {
-      shell.style.setProperty('--topbar-h', `${tb.offsetHeight + 6}px`);
+    if (tb) {
+      document.documentElement.style.setProperty('--topbar-h', `${tb.offsetHeight + 4}px`);
     }
   }
 
@@ -164,7 +209,10 @@ export class FamilyIpoApp {
   handleNextWeek() {
     if (!this.state) return;
     const res = advanceWeek(this.state);
-    this.saveGame();
+    // Replace existing save cleanly every 7 weeks (or when IPO hits)
+    if (this.state.week % 7 === 0 || res.pendingIpoWomanIds.length > 0) {
+      this.saveGame(false);
+    }
     if (res.autoCareExecuted && res.autoCareExecuted.length > 0) {
       const totalCost = res.autoCareExecuted.reduce((s, x) => s + x.costPaise, 0);
       this.flashToast(
@@ -272,10 +320,11 @@ export class FamilyIpoApp {
     this.rootEl.querySelector('#main-host').innerHTML = this.renderActiveTabContent(pFin);
     this.rootEl.querySelector('#nav-host').innerHTML = [
       ['dashboard', 'Home', '⌂'],
-      ['finance', 'Finance & Care', '◈'],
+      ['finance', 'Finance', '◈'],
       ['market', 'Market', '▲'],
       ['public', 'Public', '☷'],
       ['authority', 'Authority', '⚖'],
+      ['chat', 'Chat', '💬'],
     ]
       .map(
         ([id, lbl, icon]) => `
@@ -347,6 +396,8 @@ export class FamilyIpoApp {
         return this.renderPublicTab();
       case 'authority':
         return this.renderAuthorityTab();
+      case 'chat':
+        return this.renderChatTab();
       case 'dashboard':
       default:
         return this.renderDashboardTab(pFin);
@@ -1238,6 +1289,162 @@ export class FamilyIpoApp {
     `;
   }
 
+  /* ==================== TAB 6: MOBILE CHAT (WHATSAPP STYLE) ==================== */
+  renderChatTab() {
+    const state = this.state;
+    const eligible = [];
+    let lockedCount = 0;
+
+    for (const w of state.women) {
+      const chk = canChatWithWoman(state, w);
+      if (chk.ok) {
+        eligible.push({ w, pct: chk.pct });
+      } else if (w.listed) {
+        lockedCount++;
+      }
+    }
+
+    // Prioritize Family & Higher Stake first
+    eligible.sort((a, b) => {
+      if (a.w.isFamily !== b.w.isFamily) return a.w.isFamily ? -1 : 1;
+      return b.pct - a.pct;
+    });
+
+    const activeEntry = eligible.find((e) => e.w.id === this.chatWomanId) || null;
+    const activeWoman = activeEntry?.w || null;
+    const inThread = Boolean(activeWoman);
+
+    const activePrimary = activeWoman?.primaryId ? state.menById[activeWoman.primaryId] : null;
+    const activeAtHome = activeWoman?.livingWithId === PLAYER_ID;
+
+    return `
+      <div class="chat-shell ${inThread ? 'in-thread' : ''}">
+        <!-- Left / Mobile Home: Contact List -->
+        <aside class="chat-contacts">
+          <div class="chat-contacts-head">
+            <div>
+              <strong>Messages</strong>
+              <div class="tiny-muted">${eligible.length} unlocked (≥1% stake)</div>
+            </div>
+            ${lockedCount > 0 ? `<span class="badge badge-slate">${lockedCount} locked</span>` : ''}
+          </div>
+          <div class="chat-contact-list">
+            ${
+              eligible.length > 0
+                ? eligible
+                    .map(({ w, pct }) => {
+                      const hist = w.chatHistory || [];
+                      const lastMsg = hist[hist.length - 1];
+                      const pMan = w.primaryId ? state.menById[w.primaryId] : null;
+                      const preview = lastMsg
+                        ? lastMsg.text
+                        : w.livingWithId === PLAYER_ID
+                        ? 'At home with you · Tap to chat'
+                        : `Lives with ${pMan?.name?.split(' ')[0] || 'Primary'}`;
+                      return `
+                        <div class="chat-contact-item ${activeWoman?.id === w.id ? 'active' : ''}" data-chat-select="${w.id}">
+                          <div class="avatar-ring">
+                            ${renderPortraitHTML({
+                              gender: 'female',
+                              seed: w.portraitSeed,
+                              traits: w.portraitTraits,
+                              customPhoto: w.customPhoto,
+                              size: 44,
+                              attributes: w.attributes,
+                            })}
+                          </div>
+                          <div class="chat-contact-meta">
+                            <div class="chat-contact-top">
+                              <strong>${esc(w.name)}</strong>
+                              <span class="badge ${w.livingWithId === PLAYER_ID ? 'badge-green' : 'badge-gold'}">${pct.toFixed(1)}%</span>
+                            </div>
+                            <div class="chat-contact-preview">${esc(preview)}</div>
+                          </div>
+                        </div>
+                      `;
+                    })
+                    .join('')
+                : `<div class="empty-note">Buy at least <strong>1%</strong> stake in a woman on the Market to unlock chat.</div>`
+            }
+          </div>
+        </aside>
+
+        <!-- Right / Mobile Thread: WhatsApp Conversation -->
+        <section class="chat-thread">
+          ${
+            activeWoman
+              ? `
+            <div class="chat-thread-head">
+              <div class="chat-thread-who">
+                <button type="button" class="btn btn-secondary btn-sm chat-back-btn" id="btn-chat-back">←</button>
+                <div class="avatar-ring">
+                  ${renderPortraitHTML({
+                    gender: 'female',
+                    seed: activeWoman.portraitSeed,
+                    traits: activeWoman.portraitTraits,
+                    customPhoto: activeWoman.customPhoto,
+                    size: 40,
+                    attributes: activeWoman.attributes,
+                  })}
+                </div>
+                <div>
+                  <div class="badge-row">
+                    <strong>${esc(activeWoman.name)}</strong>
+                    ${activeWoman.culture ? `<span class="badge badge-culture">${esc(activeWoman.culture)}</span>` : ''}
+                    <span class="badge badge-slate">${activeEntry.pct.toFixed(1)}% Stake</span>
+                  </div>
+                  <div class="tiny-muted">
+                    ${
+                      activeAtHome
+                        ? `At home · Mood ${Math.round(activeWoman.attributes.mood)} · Stress ${Math.round(activeWoman.attributes.stress)}`
+                        : `With ${esc(activePrimary?.name || 'Primary')} (${activePrimary?.culture || ''}) · ${activeWoman.livingStreakWeeks || 0}w`
+                    }
+                  </div>
+                </div>
+              </div>
+              <button type="button" class="mini-pill" data-open-woman="${activeWoman.id}">Stock ▲</button>
+            </div>
+
+            <div class="chat-messages" id="chat-messages-box">
+              ${
+                (activeWoman.chatHistory || []).length > 0
+                  ? activeWoman.chatHistory
+                      .map(
+                        (m) => `
+                    <div class="chat-bubble-row ${m.from === 'ME' ? 'me' : 'her'}">
+                      <div class="chat-bubble">${esc(m.text)}</div>
+                      <span class="chat-time">W${m.week}${m.from === 'ME' ? ' ✓✓' : ''}</span>
+                    </div>
+                  `
+                      )
+                      .join('')
+                  : `<div class="empty-note">Say hello or send a message below. Her mood, stress, culture & your stake (${activeEntry.pct.toFixed(1)}%) shape how she replies.</div>`
+              }
+            </div>
+
+            <div class="chat-composer">
+              <div class="chat-quick-prompts">
+                ${CHAT_QUICK_OPTIONS.map(
+                  (opt) => `
+                  <button type="button" class="chat-prompt-chip ${opt.style || ''}" data-chat-quick="${opt.id}">
+                    ${esc(opt.label)}
+                  </button>
+                `
+                ).join('')}
+              </div>
+              <div class="chat-input-row">
+                <input type="text" id="chat-custom-input" placeholder="Type a message..." maxlength="160" />
+                <button type="button" class="btn btn-primary btn-sm" id="btn-chat-send">Send</button>
+              </div>
+            </div>
+          `
+              : `<div class="empty-note" style="margin:auto">Select a woman from your contacts (≥1% stake) to start chatting.</div>`
+          }
+        </section>
+      </div>
+    `;
+  }
+
   /* ==================== EVENT WIRING ==================== */
   wireGlobalEvents() {
     this.rootEl.querySelector('#btn-next-week').addEventListener('click', () => {
@@ -1278,7 +1485,7 @@ export class FamilyIpoApp {
         this.flashToast('Simulated +50 weeks cleanly.', true);
       });
       this.rootEl.querySelector('#dbg-save-now')?.addEventListener('click', () => {
-        this.saveGame();
+        this.saveGame(true);
       });
     }
   }
@@ -1481,5 +1688,58 @@ export class FamilyIpoApp {
         this.renderGame();
       })
     );
+
+    // Chat tab wiring
+    const chatBox = this.rootEl.querySelector('#chat-messages-box');
+    if (chatBox) {
+      chatBox.scrollTop = chatBox.scrollHeight;
+    }
+    this.rootEl.querySelectorAll('[data-chat-select]').forEach((el) =>
+      el.addEventListener('click', () => {
+        this.chatWomanId = el.dataset.chatSelect;
+        this.renderGame();
+      })
+    );
+    this.rootEl.querySelector('#btn-chat-back')?.addEventListener('click', () => {
+      this.chatWomanId = null;
+      this.renderGame();
+    });
+    this.rootEl.querySelectorAll('[data-chat-quick]').forEach((btn) =>
+      btn.addEventListener('click', () => {
+        const opt = CHAT_QUICK_OPTIONS.find((o) => o.id === btn.dataset.chatQuick);
+        if (!opt || !this.chatWomanId) return;
+        const res = sendChatMessage(state, this.chatWomanId, {
+          text: opt.text,
+          intent: opt.id,
+          costPaise: opt.costPaise || 0,
+        });
+        if (!res.ok) {
+          this.flashToast(res.reason, false);
+          return;
+        }
+        this.renderGame();
+      })
+    );
+    const sendCustom = () => {
+      const inp = this.rootEl.querySelector('#chat-custom-input');
+      if (!inp || !this.chatWomanId) return;
+      const txt = inp.value.trim();
+      if (!txt) return;
+      const res = sendChatMessage(state, this.chatWomanId, { text: txt });
+      if (!res.ok) {
+        this.flashToast(res.reason, false);
+        return;
+      }
+      this.renderGame();
+      const nextInp = this.rootEl.querySelector('#chat-custom-input');
+      if (nextInp) nextInp.focus();
+    };
+    this.rootEl.querySelector('#btn-chat-send')?.addEventListener('click', sendCustom);
+    this.rootEl.querySelector('#chat-custom-input')?.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        sendCustom();
+      }
+    });
   }
 }

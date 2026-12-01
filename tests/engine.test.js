@@ -10,6 +10,11 @@ import {
   getOwnedShares,
   verifyConservation,
 } from '../src/engine/accounting.js';
+import {
+  canChatWithWoman,
+  getReplyBankCount,
+  sendChatMessage,
+} from '../src/engine/chatEngine.js';
 import { toggleWomanAutoCare } from '../src/engine/careAndFinance.js';
 import { enforcePrimaryCap, runBookBuildingIpo, valuateWomanForIpo } from '../src/engine/ipo.js';
 import {
@@ -356,4 +361,49 @@ test('Woman progression: primary change spikes stress; 10W low-stress surname & 
   assert.ok(w.name.endsWith('Kulkarni'), `Expected Kulkarni surname, got ${w.name}`);
   assert.equal(w.adoptedPrimaryCulture, true);
   assert.equal(w.culture, 'Marathi');
+});
+
+test('Mobile chat: >250 dynamic replies, 1% stake requirement, gift conservation, and gaslighting', () => {
+  assert.ok(getReplyBankCount() >= 250, `Expected >=250 replies, got ${getReplyBankCount()}`);
+
+  const state = createGameState({
+    seed: 'chat-test',
+    aiCount: 15,
+    marketWomenCount: 5,
+  });
+  const player = state.men[0];
+  const listed = state.women.find((w) => w.listed);
+
+  // < 1% stake -> locked
+  assert.equal(canChatWithWoman(state, listed).ok, false);
+  const failRes = sendChatMessage(state, listed.id, { text: 'Hey!' });
+  assert.equal(failRes.ok, false);
+
+  // Give player >= 1% stake
+  const twoPct = Math.ceil(listed.totalShares * 0.02);
+  const pPrimary = state.menById[listed.primaryId];
+  pPrimary.holdings[listed.id].shares -= twoPct;
+  ensureHolding(player, listed.id).shares = twoPct;
+
+  assert.equal(canChatWithWoman(state, listed).ok, true);
+
+  // Gaslighting rival increases stress
+  const stressBefore = listed.attributes.stress;
+  const gasRes = sendChatMessage(state, listed.id, {
+    text: 'He barely cares about you.',
+    intent: 'GASLIGHT',
+  });
+  assert.equal(gasRes.ok, true);
+  assert.ok(gasRes.reply.length > 5);
+  assert.ok(listed.attributes.stress > stressBefore);
+
+  // Sending gift deducts exact cash & preserves conservation
+  const giftRes = sendChatMessage(state, listed.id, {
+    text: 'Surprise gift',
+    intent: 'GIFT_SMALL',
+    costPaise: 250_000,
+  });
+  assert.equal(giftRes.ok, true);
+  const cons = verifyConservation(state);
+  assert.equal(cons.ok, true, cons.errors.join('; '));
 });
