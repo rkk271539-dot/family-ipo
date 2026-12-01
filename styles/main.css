@@ -258,17 +258,22 @@ h1, h2, h3, h4 {
 .app-shell {
   max-width: 1160px;
   margin: 0 auto;
-  padding-bottom: 78px;
+  padding-top: var(--topbar-h, 74px);
+  padding-bottom: 82px;
 }
 
 .topbar {
-  position: sticky; top: 0; z-index: 40;
-  background: rgba(7, 10, 17, 0.92);
+  position: fixed; top: 0; left: 0; right: 0; z-index: 60;
+  background: rgba(7, 10, 17, 0.95);
   backdrop-filter: blur(12px);
   border-bottom: 1px solid var(--border);
-  padding: 10px 14px;
+}
+.topbar-inner {
+  max-width: 1160px;
+  margin: 0 auto;
+  padding: 9px 14px;
   display: flex; align-items: center; justify-content: space-between;
-  flex-wrap: wrap; gap: 10px;
+  flex-wrap: wrap; gap: 8px;
 }
 .topbar-left { display: flex; flex-direction: column; gap: 4px; }
 .brand-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
@@ -490,13 +495,30 @@ h1, h2, h3, h4 {
 .ipo-footer-bar { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px; padding-top: 10px; border-top: 1px solid var(--border); }
 
 /* Toasts & Debug */
-.global-toast, .toast-inline {
-  padding: 9px 14px; border-radius: 9px; font-size: 13px; font-weight: 600;
-  margin: 10px 14px 0;
+.global-toast {
+  position: fixed;
+  bottom: 74px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 95;
+  padding: 9px 16px;
+  border-radius: 999px;
+  font-size: 13px;
+  font-weight: 600;
+  pointer-events: none;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.65);
+  backdrop-filter: blur(10px);
+  white-space: nowrap;
+  max-width: 92vw;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
-.toast-inline { margin: 0 0 10px; }
-.global-toast.ok, .toast-inline.ok { background: rgba(16, 185, 129, 0.16); border: 1px solid rgba(16, 185, 129, 0.4); color: #6ee7b7; }
-.global-toast.err, .toast-inline.err { background: rgba(244, 63, 94, 0.16); border: 1px solid rgba(244, 63, 94, 0.4); color: #fda4af; }
+.toast-inline {
+  padding: 9px 14px; border-radius: 9px; font-size: 13px; font-weight: 600;
+  margin: 0 0 10px;
+}
+.global-toast.ok, .toast-inline.ok { background: rgba(10, 42, 32, 0.94); border: 1px solid rgba(16, 185, 129, 0.55); color: #6ee7b7; }
+.global-toast.err, .toast-inline.err { background: rgba(54, 13, 24, 0.94); border: 1px solid rgba(244, 63, 94, 0.55); color: #fda4af; }
 
 .debug-drawer {
   margin: 10px 14px 0; padding: 12px; border-radius: 10px;

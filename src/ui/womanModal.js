@@ -43,9 +43,14 @@ export function openWomanModal(state, womanId, { onMutate, onClose }) {
     if (onClose) onClose();
   };
 
+  overlay.addEventListener('click', (e) => {
+    if (e.target === overlay) close();
+  });
+
   const render = () => {
     const woman = state.womenById[womanId];
     if (!woman) return close();
+    const prevScroll = overlay.querySelector('.modal-card')?.scrollTop || 0;
 
     const player = state.men[0];
     const primaryMan = woman.primaryId ? state.menById[woman.primaryId] : null;
@@ -58,9 +63,15 @@ export function openWomanModal(state, womanId, { onMutate, onClose }) {
       : 0;
     const marketCap = woman.listed ? woman.lastPrice * woman.totalShares : 0;
 
-    // Weekly price change
+    // Weekly / live price change
     const hist = woman.priceHistory || [];
-    const prevP = hist.length >= 2 ? hist[hist.length - 2].price : woman.ipoPrice || woman.lastPrice;
+    const lastHist = hist[hist.length - 1];
+    const prevP =
+      lastHist && woman.lastPrice !== lastHist.price
+        ? lastHist.price
+        : hist.length >= 2
+        ? hist[hist.length - 2].price
+        : woman.ipoPrice || woman.lastPrice;
     const chgPct = woman.listed
       ? ((woman.lastPrice - prevP) / Math.max(10, prevP)) * 100
       : 0;
@@ -441,25 +452,37 @@ export function openWomanModal(state, womanId, { onMutate, onClose }) {
                         const chk = canPerformCare(state, player, woman, a.id);
                         return `
                           <button type="button" class="care-btn ${chk.ok ? '' : 'disabled'}" data-care-id="${a.id}" ${chk.ok ? '' : 'disabled'}>
-                            <div class="care-btn-top"><strong>${esc(a.name)}</strong><span>${a.slots} slot · ${fmtCompactRs(a.cashPaise)}</span></div>
+                            <div class="care-btn-top"><strong>${esc(a.name)}</strong><span>${a.slots}s · ${fmtCompactRs(a.cashPaise)}</span></div>
                             <div class="care-btn-note">${esc(a.note)}</div>
                           </button>
                         `;
                       })
                       .join('')}
                   </div>`
-                : `<div class="tiny-muted">Only the primary holder (${esc(primaryMan?.name || 'None')}) can perform care actions for ${esc(woman.name)}.</div>`
+                : `<div class="tiny-muted">Primary provider: <strong>${esc(primaryMan?.name || 'None')}</strong>${
+                    (woman.careLog || []).length > 0
+                      ? ` · Recent care: ${woman.careLog
+                          .slice(-3)
+                          .reverse()
+                          .map((c) => {
+                            const act = CARE_ACTIONS.find((x) => x.id === c.actionId);
+                            return `W${c.week} ${act?.name || c.actionId}`;
+                          })
+                          .join(', ')}`
+                      : ''
+                  }</div>`
             }
           </div>
         </div>
       </div>
     `;
 
+    // Restore scroll position smoothly
+    const modalCard = overlay.querySelector('.modal-card');
+    if (modalCard) modalCard.scrollTop = prevScroll;
+
     // Wire close
     overlay.querySelector('#btn-close-woman').addEventListener('click', close);
-    overlay.addEventListener('click', (e) => {
-      if (e.target === overlay) close();
-    });
 
     // Chart controls
     overlay.querySelectorAll('[data-cmode]').forEach((b) =>

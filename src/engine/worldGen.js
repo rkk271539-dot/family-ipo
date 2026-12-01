@@ -11,15 +11,19 @@ import {
   computeManFinancials,
   computeSystemNetLiquid,
   ensureHolding,
+  getOwnedShares,
 } from './accounting.js';
 import {
   createWomanEntity,
   generateWomanName,
   scheduleNextRandomIpo,
 } from './events.js';
+import { matchOrderBook } from './orderBook.js';
 import { recomputePrimaryHolder } from './primaryResolver.js';
 import { SeededRNG } from './rng.js';
 import { estimateWorthPaise, solveShareSplit } from './worth.js';
+import { runAuthorityBrain } from '../ai/authorityBrain.js';
+import { runAiWeeklyDecisions } from '../ai/aiEngine.js';
 
 const MALE_FIRST_NAMES = [
   'Aarav', 'Vivaan', 'Aditya', 'Vihaan', 'Arjun', 'Sai', 'Reyansh', 'Ayaan', 'Krishna', 'Ishaan',
@@ -409,7 +413,27 @@ export function createGameState(config = {}) {
   // 6. Record exact initial net liquid money for conservation invariant
   state.flowTracker.initialNetLiquid = computeSystemNetLiquid(state);
 
-  // 7. Record Week 1 initial snapshots
+  // 7. Seed Week 1 live order books & opening trading session so market is active immediately
+  if (config.seedOpeningBook !== false && marketWomenCount >= 10) {
+    runAuthorityBrain(state, rng);
+    runAiWeeklyDecisions(state, rng);
+    for (const w of state.women) {
+      if (!w.listed) continue;
+      matchOrderBook(state, w);
+      const pShares = w.primaryId ? getOwnedShares(state.menById[w.primaryId], w.id) : 0;
+      w.priceHistory.push({
+        week: 1,
+        price: w.lastPrice,
+        volume: w.weekVolumeShares || 0,
+        marketCap: w.lastPrice * w.totalShares,
+        primaryPct: Number(((pShares / Math.max(1, w.totalShares)) * 100).toFixed(2)),
+      });
+      w.weekOpenPrice = w.lastPrice;
+    }
+    state.rngState = rng.state;
+  }
+
+  // 8. Record Week 1 initial snapshots
   const pFin = computeManFinancials(state, player);
   state.playerNetWorthHistory.push({
     week: 1,

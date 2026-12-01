@@ -113,13 +113,9 @@ export function mountSetupView(container, model, { hasSave, onLoadSave, onStartG
         <header class="setup-hero">
           <div class="hero-top-row">
             <span class="badge badge-gold">STAKE LAW 2080</span>
-            <span class="badge badge-danger">DIFFICULTY: HARD · HIGH-IQ AI</span>
+            <span class="badge badge-danger">HARD · HIGH-IQ AI</span>
           </div>
           <h1>Family IPO <span class="accent-text">2080</span></h1>
-          <p class="hero-sub">
-            The government has enacted the Stake Law. Every woman is valued and floated in an open IPO.
-            You have <strong>6 weeks</strong> before your family hits the auction floor.
-          </p>
         </header>
 
         <div class="setup-grid">
@@ -168,15 +164,10 @@ export function mountSetupView(container, model, { hasSave, onLoadSave, onStartG
 
             <div class="seed-row">
               <label class="field-box flex-1">
-                <span>World Seed (Reproducible)</span>
+                <span>World Seed</span>
                 <input type="text" id="setup-seed" value="${esc(model.seed)}" />
               </label>
               <button type="button" class="btn btn-secondary" id="btn-rand-seed">New Seed</button>
-            </div>
-
-            <div class="setup-rules-box">
-              <div><strong>200 High-IQ AI Men</strong> across 6 archetypes (Aggressive, Swing, Long-Term, Value, Speculator, Elite) + Profit-Seeking Bond Authority.</div>
-              <div><strong>Closed Economy:</strong> Zero fake money. Every rupee & share is conserved across order books, loans, FDs, bonds & net worth.</div>
             </div>
 
             <div class="setup-cta-row">

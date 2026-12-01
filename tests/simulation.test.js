@@ -88,3 +88,29 @@ test('500-week headless closed-economy stress test: zero drift over 500 weeks', 
     assert.equal(r.conservation.ok, true, r.conservation.errors.join('; '));
   }
 });
+
+test('Active market discovery & AI primary care: trades, price movement, resting books, care logs', () => {
+  const state = createGameState({
+    seed: 'liquidity-care-check',
+    includeDaughter: false,
+    aiCount: 200,
+    marketWomenCount: 60,
+  });
+
+  // Week 1 already has active AI orders, trades, and primary care
+  const listedW1 = state.women.filter((w) => w.listed);
+  const w1WithOrders = listedW1.filter(
+    (w) => w.orderBook.buys.length > 0 || w.orderBook.sells.length > 0
+  ).length;
+  const w1WithCare = listedW1.filter((w) => w.careLog.length > 0).length;
+
+  assert.ok(w1WithOrders >= 35, `Expected >= 35 women with live W1 orders, got ${w1WithOrders}`);
+  assert.ok(w1WithCare >= 35, `Expected >= 35 AI-held women receiving W1 care, got ${w1WithCare}`);
+  assert.ok(state.authority.flowStats.totalTrades >= 20, `Expected >= 20 W1 trades, got ${state.authority.flowStats.totalTrades}`);
+
+  // Run 10 weeks and verify active price movement & high trade throughput
+  simulateWeeksHeadless(state, 10);
+  const movedWomen = listedW1.filter((w) => w.lastPrice !== w.ipoPrice).length;
+  assert.ok(movedWomen >= 40, `Expected >= 40 women with price movement, got ${movedWomen}`);
+  assert.ok(state.authority.flowStats.totalTrades >= 200, `Expected >= 200 trades over 10w, got ${state.authority.flowStats.totalTrades}`);
+});

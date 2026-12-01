@@ -112,15 +112,38 @@ export class FamilyIpoApp {
   }
 
   flashToast(msg, ok = true) {
-    this.toastMsg = { msg, ok };
-    this.renderGame();
-    setTimeout(() => {
-      if (this.toastMsg?.msg === msg) {
-        this.toastMsg = null;
-        const el = this.rootEl.querySelector('.global-toast');
-        if (el) el.remove();
-      }
-    }, 2800);
+    let el = document.querySelector('.global-toast');
+    if (!el) {
+      el = document.createElement('div');
+      document.body.appendChild(el);
+    }
+    el.className = `global-toast ${ok ? 'ok' : 'err'}`;
+    el.textContent = msg;
+    clearTimeout(this._toastTimer);
+    this._toastTimer = setTimeout(() => {
+      el.remove();
+    }, 2600);
+  }
+
+  getWomanChgPct(w) {
+    if (!w.listed) return 0;
+    const hist = w.priceHistory || [];
+    const lastHist = hist[hist.length - 1];
+    const prev =
+      lastHist && w.lastPrice !== lastHist.price
+        ? lastHist.price
+        : hist.length >= 2
+        ? hist[hist.length - 2].price
+        : w.ipoPrice || w.lastPrice;
+    return ((w.lastPrice - prev) / Math.max(10, prev)) * 100;
+  }
+
+  syncTopbarHeight() {
+    const tb = this.rootEl.querySelector('.topbar');
+    const shell = this.rootEl.querySelector('.app-shell');
+    if (tb && shell) {
+      shell.style.setProperty('--topbar-h', `${tb.offsetHeight + 6}px`);
+    }
   }
 
   renderSetup() {
@@ -154,10 +177,11 @@ export class FamilyIpoApp {
     this.renderGame();
   }
 
-  renderGame() {
+  renderGame({ resetScroll = false } = {}) {
     const state = this.state;
     if (!state) return this.renderSetup();
 
+    const prevScrollY = resetScroll ? 0 : window.scrollY;
     const player = state.men[0];
     const pFin = computeManFinancials(state, player);
     const slotsLeft = Math.max(0, MAX_WEEKLY_SLOTS - (player.slotsUsed || 0));
@@ -173,86 +197,102 @@ export class FamilyIpoApp {
     }
 
     const prepCountdown =
-      state.week <= 6 ? ` · Family IPO in ${7 - state.week}w` : '';
+      state.week <= 6 ? ` · IPO in ${7 - state.week}w` : '';
 
-    this.rootEl.innerHTML = `
-      <div class="app-shell">
-        <!-- Sticky Top Bar -->
-        <header class="topbar">
-          <div class="topbar-left">
-            <div class="brand-row">
-              <span class="brand-logo">IPO<span class="accent-text">2080</span></span>
-              <span class="badge ${phaseClass}">W${state.week} · ${phaseLabel}${prepCountdown}</span>
-            </div>
-            <div class="slot-pips" title="Weekly Action Slots (${slotsLeft}/7 remaining)">
-              ${Array.from({ length: MAX_WEEKLY_SLOTS })
-                .map(
-                  (_, i) =>
-                    `<span class="pip ${i < slotsLeft ? 'pip-on' : 'pip-off'}"></span>`
-                )
-                .join('')}
-              <span class="pip-label">${slotsLeft}/7 Slots</span>
-            </div>
+    const topbarHTML = `
+      <div class="topbar-inner">
+        <div class="topbar-left">
+          <div class="brand-row">
+            <span class="brand-logo">IPO<span class="accent-text">2080</span></span>
+            <span class="badge ${phaseClass}">W${state.week} · ${phaseLabel}${prepCountdown}</span>
           </div>
-
-          <div class="topbar-stats">
-            <div class="stat-chip">
-              <span class="stat-k">Cash</span>
-              <strong class="stat-v">${fmtCompactRs(player.cash)}</strong>
-            </div>
-            <div class="stat-chip">
-              <span class="stat-k">Net Worth</span>
-              <strong class="stat-v pos">${fmtCompactRs(pFin.netWorth)}</strong>
-            </div>
+          <div class="slot-pips" title="Weekly Action Slots (${slotsLeft}/7 remaining)">
+            ${Array.from({ length: MAX_WEEKLY_SLOTS })
+              .map(
+                (_, i) =>
+                  `<span class="pip ${i < slotsLeft ? 'pip-on' : 'pip-off'}"></span>`
+              )
+              .join('')}
+            <span class="pip-label">${slotsLeft}/7</span>
           </div>
+        </div>
 
-          <div class="topbar-actions">
-            <button type="button" class="btn-icon" id="btn-help" title="How to Play">?</button>
-            <button type="button" class="btn-icon" id="btn-debug-toggle" title="Debug & Sim Panel">⚙</button>
-            <button type="button" class="btn-icon" id="btn-new-game" title="New Game / Setup">↺</button>
-            <button type="button" class="btn btn-primary btn-next-week" id="btn-next-week">
-              Next Week →
-            </button>
+        <div class="topbar-stats">
+          <div class="stat-chip">
+            <span class="stat-k">Cash</span>
+            <strong class="stat-v">${fmtCompactRs(player.cash)}</strong>
           </div>
-        </header>
+          <div class="stat-chip">
+            <span class="stat-k">Net Worth</span>
+            <strong class="stat-v pos">${fmtCompactRs(pFin.netWorth)}</strong>
+          </div>
+        </div>
 
-        ${
-          this.toastMsg
-            ? `<div class="global-toast ${this.toastMsg.ok ? 'ok' : 'err'}">${esc(this.toastMsg.msg)}</div>`
-            : ''
-        }
-
-        ${this.showDebug ? this.renderDebugPanel() : ''}
-
-        <!-- Main Scrollable Tab Content -->
-        <main class="main-content">
-          ${this.renderActiveTabContent(pFin)}
-        </main>
-
-        <!-- Mobile-First Bottom Tab Bar -->
-        <nav class="bottom-nav">
-          ${[
-            ['dashboard', 'Home', '⌂'],
-            ['finance', 'Finance & Care', '◈'],
-            ['market', 'Market', '▲'],
-            ['public', 'Public', '☷'],
-            ['authority', 'Authority', '⚖'],
-          ]
-            .map(
-              ([id, lbl, icon]) => `
-            <button type="button" class="nav-btn ${this.activeTab === id ? 'active' : ''}" data-tab="${id}">
-              <span class="nav-ico">${icon}</span>
-              <span class="nav-lbl">${lbl}</span>
-            </button>
-          `
-            )
-            .join('')}
-        </nav>
+        <div class="topbar-actions">
+          <button type="button" class="btn-icon" id="btn-debug-toggle" title="Debug & Sim">⚙</button>
+          <button type="button" class="btn-icon" id="btn-new-game" title="New Game">↺</button>
+          <button type="button" class="btn btn-primary btn-next-week" id="btn-next-week">
+            Next Week →
+          </button>
+        </div>
       </div>
     `;
 
+    // Keep persistent shell & fixed topbar/bottom-nav intact to eliminate scroll jitter
+    let shell = this.rootEl.querySelector('.app-shell');
+    if (!shell) {
+      this.rootEl.innerHTML = `
+        <header class="topbar" id="topbar-host"></header>
+        <div class="app-shell">
+          <div id="debug-host"></div>
+          <main class="main-content" id="main-host"></main>
+        </div>
+        <nav class="bottom-nav" id="nav-host"></nav>
+      `;
+      shell = this.rootEl.querySelector('.app-shell');
+    }
+
+    this.rootEl.querySelector('#topbar-host').innerHTML = topbarHTML;
+    this.rootEl.querySelector('#debug-host').innerHTML = this.showDebug ? this.renderDebugPanel() : '';
+    this.rootEl.querySelector('#main-host').innerHTML = this.renderActiveTabContent(pFin);
+    this.rootEl.querySelector('#nav-host').innerHTML = [
+      ['dashboard', 'Home', '⌂'],
+      ['finance', 'Finance & Care', '◈'],
+      ['market', 'Market', '▲'],
+      ['public', 'Public', '☷'],
+      ['authority', 'Authority', '⚖'],
+    ]
+      .map(
+        ([id, lbl, icon]) => `
+        <button type="button" class="nav-btn ${this.activeTab === id ? 'active' : ''}" data-tab="${id}">
+          <span class="nav-ico">${icon}</span>
+          <span class="nav-lbl">${lbl}</span>
+        </button>
+      `
+      )
+      .join('');
+
+    this.syncTopbarHeight();
     this.wireGlobalEvents();
     this.wireTabEvents();
+    window.scrollTo(0, prevScrollY);
+  }
+
+  refreshTopbarOnly() {
+    if (!this.state) return;
+    const tb = this.rootEl.querySelector('#topbar-host');
+    if (!tb) return;
+    const player = this.state.men[0];
+    const pFin = computeManFinancials(this.state, player);
+    const stats = tb.querySelectorAll('.stat-v');
+    if (stats[0]) stats[0].textContent = fmtCompactRs(player.cash);
+    if (stats[1]) stats[1].textContent = fmtCompactRs(pFin.netWorth);
+    const slotsLeft = Math.max(0, MAX_WEEKLY_SLOTS - (player.slotsUsed || 0));
+    tb.querySelectorAll('.pip').forEach((p, idx) => {
+      p.className = `pip ${idx < slotsLeft ? 'pip-on' : 'pip-off'}`;
+    });
+    const lbl = tb.querySelector('.pip-label');
+    if (lbl) lbl.textContent = `${slotsLeft}/7`;
   }
 
   renderDebugPanel() {
@@ -523,11 +563,11 @@ export class FamilyIpoApp {
         <section class="card span-2">
           <div class="card-head">
             <div>
-              <h2 class="card-title">Family & Primary Care Actions</h2>
-              <div class="tiny-muted">Raises attributes & worth (diminishing returns). Costs action slots (${slotsLeft}/7 left) + cash.</div>
+              <h2 class="card-title">Care Actions</h2>
+              <div class="tiny-muted">${slotsLeft}/7 slots available</div>
             </div>
             <button type="button" class="btn btn-accent btn-sm ${slotsLeft < FREELANCE_GIG.slots ? 'disabled' : ''}" id="btn-freelance" ${slotsLeft < FREELANCE_GIG.slots ? 'disabled' : ''}>
-              + Freelance Gig (${FREELANCE_GIG.slots} slots → +${fmtCompactRs(FREELANCE_GIG.payoutPaise)})
+              + Freelance (${FREELANCE_GIG.slots}s → +${fmtCompactRs(FREELANCE_GIG.payoutPaise)})
             </button>
           </div>
 
@@ -693,11 +733,7 @@ export class FamilyIpoApp {
       list = list.filter((w) => w.name.toLowerCase().includes(q));
     }
 
-    const getChg = (w) => {
-      if (!w.listed || w.priceHistory.length < 2) return 0;
-      const prev = w.priceHistory[w.priceHistory.length - 2].price;
-      return ((w.lastPrice - prev) / Math.max(10, prev)) * 100;
-    };
+    const getChg = (w) => this.getWomanChgPct(w);
 
     list.sort((a, b) => {
       if (this.marketSort === 'PINNED') {
@@ -973,14 +1009,7 @@ export class FamilyIpoApp {
       .sort((a, b) => b.stats.realizedPnl - a.stats.realizedPnl)
       .slice(0, 5);
 
-    const withChg = listed.map((w) => {
-      const prev =
-        w.priceHistory.length >= 2
-          ? w.priceHistory[w.priceHistory.length - 2].price
-          : w.ipoPrice || w.lastPrice;
-      const chg = ((w.lastPrice - prev) / Math.max(10, prev)) * 100;
-      return { w, chg };
-    });
+    const withChg = listed.map((w) => ({ w, chg: this.getWomanChgPct(w) }));
     const topGainers = [...withChg].sort((a, b) => b.chg - a.chg).slice(0, 5);
     const topLosers = [...withChg].sort((a, b) => a.chg - b.chg).slice(0, 5);
 
@@ -995,10 +1024,7 @@ export class FamilyIpoApp {
         <!-- Sovereign Overview -->
         <section class="card span-2">
           <div class="card-head">
-            <div>
-              <h2 class="card-title">Central Bond Authority Ledger</h2>
-              <div class="tiny-muted">Controls 10%–30% of every listing via profit-seeking forecast + liquidity operations.</div>
-            </div>
+            <h2 class="card-title">Central Bond Authority Ledger</h2>
             <span class="badge ${cons.ok ? 'badge-green' : 'badge-danger'}">
               Closed Economy: ${cons.ok ? 'VERIFIED (0 Δ)' : `DRIFT ${cons.deltaPaise}`}
             </span>
@@ -1170,7 +1196,7 @@ export class FamilyIpoApp {
     this.rootEl.querySelectorAll('.nav-btn').forEach((btn) =>
       btn.addEventListener('click', () => {
         this.activeTab = btn.dataset.tab;
-        this.renderGame();
+        this.renderGame({ resetScroll: true });
       })
     );
 
@@ -1187,39 +1213,17 @@ export class FamilyIpoApp {
       }
     });
 
-    this.rootEl.querySelector('#btn-help').addEventListener('click', () => {
-      const ov = document.createElement('div');
-      ov.className = 'modal-overlay';
-      ov.innerHTML = `
-        <div class="modal-card">
-          <div class="modal-header">
-            <h2 class="modal-title">Family IPO 2080 — Quick Guide</h2>
-            <button type="button" class="btn-icon-close" id="close-help">✕</button>
-          </div>
-          <div class="modal-body help-body">
-            <p><strong>Weeks 1–6 (Preparation):</strong> Your family lives with you. You have <strong>7 action slots/week</strong>. Balance care actions (which raise attributes &amp; worth, raising IPO price too!) with Freelance gigs, job upgrades, loans, and open-market trading.</p>
-            <p><strong>Week 7 (Valuation &amp; IPO):</strong> Authority values your Wife (and Daughter if chosen), keeps 30%, and auctions 70% in book-building. Highest non-Authority holder becomes <strong>Primary</strong> (lives with him).</p>
-            <p><strong>Open Market (Week 8+):</strong> Trade real order books (+/- 5% weekly circuit limit). Authority acts between 10%–30% using a profit-seeking forecast. Max <strong>3 primary women</strong> per man; new woman IPOs arrive every 30–50 weeks.</p>
-            <p><strong>Hard AI:</strong> 200 AI men across 6 archetypes analyze fair worth, momentum, care velocity, and takeover gaps.</p>
-          </div>
-        </div>
-      `;
-      document.body.appendChild(ov);
-      ov.querySelector('#close-help').addEventListener('click', () => ov.remove());
-      ov.addEventListener('click', (e) => {
-        if (e.target === ov) ov.remove();
-      });
-    });
-
     if (this.showDebug) {
       this.rootEl.querySelector('#dbg-sim-10')?.addEventListener('click', () => {
         simulateWeeksHeadless(this.state, 10);
         this.saveGame();
+        this.renderGame();
         this.flashToast('Simulated +10 weeks cleanly.', true);
       });
       this.rootEl.querySelector('#dbg-sim-50')?.addEventListener('click', () => {
         simulateWeeksHeadless(this.state, 50);
         this.saveGame();
+        this.renderGame();
         this.flashToast('Simulated +50 weeks cleanly.', true);
       });
       this.rootEl.querySelector('#dbg-save-now')?.addEventListener('click', () => {
@@ -1237,7 +1241,10 @@ export class FamilyIpoApp {
       el.addEventListener('click', (e) => {
         e.stopPropagation();
         openWomanModal(state, el.dataset.openWoman, {
-          onMutate: () => this.saveGame(),
+          onMutate: () => {
+            this.saveGame();
+            this.refreshTopbarOnly();
+          },
           onClose: () => this.renderGame(),
         });
       })
@@ -1249,6 +1256,7 @@ export class FamilyIpoApp {
         const [wid, oid] = btn.dataset.dashCancel.split(':');
         cancelOrder(state, wid, oid);
         this.saveGame();
+        this.renderGame();
         this.flashToast('Order cancelled.', true);
       })
     );
@@ -1266,6 +1274,7 @@ export class FamilyIpoApp {
         const target = state.womenById[this.careTargetId];
         const res = performCareAction(state, player, target, btn.dataset.finCare);
         this.saveGame();
+        this.renderGame();
         this.flashToast(
           res.ok ? `${res.action.name} completed for ${target.name}.` : res.reason,
           res.ok
@@ -1276,6 +1285,7 @@ export class FamilyIpoApp {
     this.rootEl.querySelector('#btn-freelance')?.addEventListener('click', () => {
       const res = performFreelance(state, player);
       this.saveGame();
+      this.renderGame();
       this.flashToast(
         res.ok ? `Earned +${fmtCompactRs(res.payoutPaise)} from freelance!` : res.reason,
         res.ok
@@ -1287,6 +1297,7 @@ export class FamilyIpoApp {
         const [pid, amtStr] = btn.dataset.takeLoan.split(':');
         const res = takeLoan(state, player, pid, Number(amtStr));
         this.saveGame();
+        this.renderGame();
         this.flashToast(
           res.ok ? `Loan approved: +${fmtCompactRs(res.amountPaise)}.` : res.reason,
           res.ok
@@ -1300,6 +1311,7 @@ export class FamilyIpoApp {
         if (!ln) return;
         const res = repayLoanEarly(state, player, ln.id, ln.remainingPrincipalPaise);
         this.saveGame();
+        this.renderGame();
         this.flashToast(
           res.ok ? `Repaid ${fmtCompactRs(res.paidPaise)}.` : res.reason,
           res.ok
@@ -1312,6 +1324,7 @@ export class FamilyIpoApp {
         const [pid, amtStr] = btn.dataset.openFd.split(':');
         const res = openFixedDeposit(state, player, pid, Number(amtStr));
         this.saveGame();
+        this.renderGame();
         this.flashToast(
           res.ok ? `Opened FD for ${fmtCompactRs(res.amountPaise)}.` : res.reason,
           res.ok
@@ -1323,6 +1336,7 @@ export class FamilyIpoApp {
       btn.addEventListener('click', () => {
         const res = buyAuthorityBond(state, player, btn.dataset.buyBond, 1);
         this.saveGame();
+        this.renderGame();
         this.flashToast(
           res.ok ? `Purchased Authority Bond (${fmtCompactRs(res.costPaise)}).` : res.reason,
           res.ok
@@ -1334,6 +1348,7 @@ export class FamilyIpoApp {
       btn.addEventListener('click', () => {
         const res = switchJob(state, player, btn.dataset.switchJob);
         this.saveGame();
+        this.renderGame();
         this.flashToast(
           res.ok ? `Promoted to ${res.job.title}!` : res.reason,
           res.ok

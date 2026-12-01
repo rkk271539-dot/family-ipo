@@ -1,5 +1,4 @@
 import {
-  AUTHORITY_ID,
   CARE_ACTIONS,
   MAX_PRIMARY_WOMEN,
   PAISE_PER_RS,
@@ -17,7 +16,7 @@ import {
   takeLoan,
 } from '../engine/careAndFinance.js';
 import {
-  cancelManOrders,
+  cancelOrder,
   getBookSummary,
   getCircuitBand,
   placeLimitBuy,
@@ -30,9 +29,17 @@ import {
   computeIntrinsicSharePricePaise,
 } from '../engine/worth.js';
 
-/**
- * Helper: estimate how many shares are held by the #1 non-Authority holder.
- */
+/** Deterministic private valuation bias in [-0.075, +0.075] per (man, woman) pair */
+function getPrivateValuationBias(manId, womanId) {
+  let h = 2166136261 >>> 0;
+  const key = `${manId}:${womanId}`;
+  for (let i = 0; i < key.length; i++) {
+    h ^= key.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return (((h >>> 0) % 1000) / 1000 - 0.5) * 0.15;
+}
+
 function getLeaderInfo(state, woman) {
   const leaderId = woman.primaryId;
   const leaderShares = leaderId ? getOwnedShares(state.menById[leaderId], woman.id) : 0;
@@ -41,8 +48,6 @@ function getLeaderInfo(state, woman) {
 
 /**
  * Generate intelligent Book-Building IPO bids from ~200 AI men (Hard difficulty).
- * Evaluates intrinsic value, appeal, scarcity, primary takeover viability,
- * and uses smart pre-IPO leverage for aggressive/elite bidders.
  */
 export function generateAiIpoBids(state, woman, rng) {
   const bids = [];
@@ -51,7 +56,6 @@ export function generateAiIpoBids(state, woman, rng) {
   const intrinsic = computeIntrinsicSharePricePaise(woman, state.marketMood);
   const appeal = computeAppeal(woman);
 
-  // Scarcity & prestige premium for top-tier / family IPOs
   const trophyScore =
     (appeal / 100) * 0.65 +
     (woman.age <= 26 ? 0.25 : woman.age <= 32 ? 0.12 : 0.03) +
@@ -63,7 +67,6 @@ export function generateAiIpoBids(state, woman, rng) {
     const myPrimaries = getPrimaryWomenForMan(state, man.id).length;
     const fin = computeManFinancials(state, man);
 
-    // Participation probability by archetype & appeal (disciplined selection among 60+ women)
     let participateProb = 0.14;
     if (man.type === 'ELITE') participateProb = appeal > 66 ? 0.34 : 0.10;
     else if (man.type === 'AGGRESSIVE') participateProb = 0.24;
@@ -74,7 +77,6 @@ export function generateAiIpoBids(state, woman, rng) {
 
     if (rng.rand() > participateProb) continue;
 
-    // Strategic pre-IPO leverage for Aggressive / Elite / Speculator chasing high-conviction IPO
     if (
       (man.type === 'AGGRESSIVE' || man.type === 'ELITE') &&
       myPrimaries < MAX_PRIMARY_WOMEN &&
@@ -90,12 +92,10 @@ export function generateAiIpoBids(state, woman, rng) {
       }
     }
 
-    // Reserve safety buffer for bills
     const reserveBuffer = 55_000 * PAISE_PER_RS;
     const deployableCash = Math.max(0, man.cash - reserveBuffer);
     if (deployableCash < ipoPrice * 200) continue;
 
-    // Disciplined archetype max valuation multiplier vs ipoPrice
     let maxMult = 1.0;
     let cashShareToCommit = 0.18;
 
@@ -126,7 +126,6 @@ export function generateAiIpoBids(state, woman, rng) {
         break;
     }
 
-    // Cap bid multiplier realistically (0.82x to 1.24x IPO price)
     const maxPrice = Math.max(
       10,
       Math.round(ipoPrice * Math.max(0.82, Math.min(1.24, maxMult)))
@@ -134,15 +133,10 @@ export function generateAiIpoBids(state, woman, rng) {
 
     const budget = Math.floor(deployableCash * cashShareToCommit);
     const maxQtyByBudget = Math.floor(budget / maxPrice);
-    // Cap single bidder to <= 26% of float so book stays competitive & realistic
     const qty = Math.min(maxQtyByBudget, Math.floor(floatShares * 0.26));
 
     if (qty >= 100) {
-      bids.push({
-        manId: man.id,
-        qty,
-        maxPricePaise: maxPrice,
-      });
+      bids.push({ manId: man.id, qty, maxPricePaise: maxPrice });
     }
   }
 
@@ -151,41 +145,57 @@ export function generateAiIpoBids(state, woman, rng) {
 
 /**
  * Primary-holder Care Optimization for AI men.
- * Chooses care actions with highest marginal worth/income impact within budget.
+ * Primary providers consistently invest in gym, salon, fashion, healthy food,
+ * education & business to raise her attributes and stock value.
  */
 function runAiPrimaryCare(state, man, rng) {
   const primaries = getPrimaryWomenForMan(state, man.id);
   if (primaries.length === 0) return;
 
   for (const w of primaries) {
-    // Keep 6 weeks bill reserve
-    const safeCash = man.cash - 50_000 * PAISE_PER_RS;
-    if (safeCash < 4_000 * PAISE_PER_RS) continue;
+    const reserveFloor = 22_000 * PAISE_PER_RS;
+    if (man.cash <= reserveFloor + 1_500 * PAISE_PER_RS) continue;
 
-    // Pick best action based on weakest / highest-leverage attributes
     const candidates = [];
     const a = w.attributes;
 
-    if (w.listed && safeCash >= 25_000 * PAISE_PER_RS && (man.type === 'VALUE' || man.type === 'LONG_TERM' || rng.rand() < 0.45)) {
+    // Business income + fame boost (high ROI post-IPO)
+    if (w.listed && (man.type === 'VALUE' || man.type === 'LONG_TERM' || man.type === 'SPECULATOR' || rng.rand() < 0.55)) {
       candidates.push('HELP_BUSINESS');
     }
-    if (a.health < 55) candidates.push('DOCTOR');
-    if (a.stress > 65 && safeCash >= 45_000 * PAISE_PER_RS) candidates.push('VACATION');
-    else if (a.stress > 55) candidates.push('FAMILY_TIME');
-    if (a.health < 78) candidates.push('HEALTHY_FOOD');
-    if (a.fitness < 80) candidates.push('GYM');
-    if (a.education < 80 && w.age <= 34) candidates.push('EDUCATION');
-    if (a.looks < 82) candidates.push('SKINCARE');
-    if (a.charm < 82 && safeCash >= 18_000 * PAISE_PER_RS) candidates.push('FASHION');
-    if (man.type === 'ELITE' || man.type === 'AGGRESSIVE') candidates.push('MAKEUP');
+    if (a.health < 62) candidates.push('DOCTOR');
+    if (a.stress > 60) candidates.push('VACATION');
+    else if (a.stress > 45) candidates.push('FAMILY_TIME');
 
-    // Execute up to 1-2 highest priority affordable actions
+    if (man.type === 'ELITE' || man.type === 'AGGRESSIVE') {
+      if (a.charm < 90) candidates.push('FASHION');
+      if (a.looks < 90) candidates.push('MAKEUP');
+      if (a.fitness < 88) candidates.push('GYM');
+      if (a.looks < 86) candidates.push('SKINCARE');
+    } else if (man.type === 'LONG_TERM' || man.type === 'VALUE') {
+      if (a.education < 88 && w.age <= 36) candidates.push('EDUCATION');
+      if (a.health < 86) candidates.push('HEALTHY_FOOD');
+      if (a.fitness < 84) candidates.push('GYM');
+      if (a.looks < 82) candidates.push('SKINCARE');
+    } else {
+      if (a.looks < 85) candidates.push('MAKEUP');
+      if (a.charm < 85) candidates.push('FASHION');
+      if (a.fitness < 82) candidates.push('GYM');
+      if (a.health < 80) candidates.push('HEALTHY_FOOD');
+    }
+
+    // Fallback rotation so primary women keep growing even at high stats
+    if (candidates.length === 0) {
+      candidates.push(rng.pick(['GYM', 'SKINCARE', 'MAKEUP', 'HEALTHY_FOOD']));
+    }
+
     let taken = 0;
+    const maxActions = man.cash > 2_00_000 * PAISE_PER_RS ? 2 : 1;
     for (const actId of candidates) {
-      if (taken >= 2) break;
+      if (taken >= maxActions) break;
       const def = CARE_ACTIONS.find((c) => c.id === actId);
-      if (!def || man.cash - def.cashPaise < 35_000 * PAISE_PER_RS) continue;
-      if (rng.rand() < 0.72) {
+      if (!def || man.cash - def.cashPaise < reserveFloor) continue;
+      if (rng.rand() < 0.90) {
         const res = performCareAction(state, man, w, actId);
         if (res.ok) taken++;
       }
@@ -194,13 +204,15 @@ function runAiPrimaryCare(state, man, rng) {
 }
 
 /**
- * Score a listed woman from the perspective of a specific AI archetype.
- * Returns { buyScore, sellScore, targetBuyPrice, targetSellPrice, targetQty, reason }.
+ * Multi-factor valuation & order pricing per AI archetype.
  */
 function evaluateWomanForAi(state, man, woman, myPrimaryCount, rng) {
   const intrinsic = computeIntrinsicSharePricePaise(woman, state.marketMood);
   const price = woman.lastPrice;
-  const discount = (intrinsic - price) / Math.max(10, price);
+  const privateBias = getPrivateValuationBias(man.id, woman.id);
+  const personalFair = Math.round(intrinsic * (1 + privateBias + rng.randRange(-0.025, 0.025)));
+
+  const discount = (personalFair - price) / Math.max(10, price);
   const appeal = computeAppeal(woman);
 
   const hist = woman.priceHistory;
@@ -225,38 +237,43 @@ function evaluateWomanForAi(state, man, woman, myPrimaryCount, rng) {
   const { minPrice, maxPrice } = getCircuitBand(woman);
 
   const canAddPrimary = myPrimaryCount < MAX_PRIMARY_WOMEN;
-  const careBonus = Math.max(-0.15, Math.min(0.25, (woman.careVelocity || 0) * 0.12));
+  const careBonus = Math.max(-0.12, Math.min(0.28, (woman.careVelocity || 0) * 0.16));
+
+  let unrealizedGain = 0;
+  if (myHold && myHold.avgCostPaise > 0 && myShares > 0) {
+    unrealizedGain = (price - myHold.avgCostPaise) / myHold.avgCostPaise;
+  }
 
   let buyScore = 0;
   let sellScore = 0;
-  let maxBuyMult = 1.0;
+  let maxBuyMult = 1.01;
+  let aggressiveCross = false;
 
   switch (man.type) {
     case 'VALUE': {
-      buyScore = discount * 2.4 + careBonus;
-      sellScore = -discount * 2.1 - careBonus * 0.5;
-      maxBuyMult = Math.min(1.04, 1 + discount * 0.45);
+      buyScore = discount * 2.6 + careBonus;
+      sellScore = -discount * 2.4 + (unrealizedGain > 0.04 ? 0.25 : 0);
+      maxBuyMult = Math.min(1.045, 1 + Math.max(0, discount) * 0.65);
+      aggressiveCross = discount > 0.045;
       break;
     }
     case 'SWING': {
-      // Mean reversion + short-term momentum
-      buyScore = (-vsMa4 * 2.5) + (weeklyChg < -0.02 ? 0.35 : 0) + discount * 0.6;
-      sellScore = (vsMa4 * 2.4) + (weeklyChg > 0.025 ? 0.38 : 0);
-      if (myHold && myHold.avgCostPaise > 0) {
-        const gain = (price - myHold.avgCostPaise) / myHold.avgCostPaise;
-        if (gain > 0.065) sellScore += 0.45;
-        if (gain < -0.09) sellScore += 0.25; // stop-loss
-      }
-      maxBuyMult = 1.01;
+      // Mean reversion + active profit-taking on rallies
+      buyScore = -vsMa4 * 2.8 + (weeklyChg < -0.01 ? 0.28 : 0) + discount * 1.1;
+      sellScore = vsMa4 * 2.5 + (weeklyChg > 0.012 ? 0.30 : 0) + (unrealizedGain > 0.025 ? 0.38 : 0);
+      if (unrealizedGain < -0.07) sellScore += 0.28; // disciplined stop-loss
+      maxBuyMult = 1.022;
+      aggressiveCross = buyScore > 0.28;
       break;
     }
     case 'LONG_TERM': {
+      // Long-term accumulators steadily bid on quality/cared women and rarely exit
       const quality = (woman.attributes.education + woman.attributes.health) / 200;
-      const youth = woman.age <= 32 ? 0.22 : -0.10;
-      buyScore = quality * 0.45 + youth + discount * 1.4 + careBonus;
-      // Rarely sells unless >30% overvalued or aging drop
-      sellScore = discount < -0.28 ? 0.55 : -0.35;
-      maxBuyMult = 1.005;
+      const youth = woman.age <= 32 ? 0.16 : -0.08;
+      buyScore = quality * 0.32 + youth + discount * 1.8 + careBonus;
+      sellScore = discount < -0.14 || unrealizedGain > 0.22 ? 0.35 : -0.25;
+      maxBuyMult = 1.015;
+      aggressiveCross = discount > 0.06;
       break;
     }
     case 'AGGRESSIVE': {
@@ -266,50 +283,65 @@ function evaluateWomanForAi(state, man, woman, myPrimaryCount, rng) {
         gapCost < man.cash * 0.72 &&
         leaderShares < woman.totalShares * 0.28;
       buyScore =
-        discount * 1.3 +
+        discount * 1.6 +
         careBonus +
-        (takeoverPossible ? 0.75 : 0) +
-        (isPrimary && myPct < 0.25 ? 0.35 : 0);
-      sellScore = isPrimary ? -0.60 : discount < -0.18 ? 0.40 : 0.05;
-      maxBuyMult = takeoverPossible ? 1.045 : 1.02;
+        (takeoverPossible ? 0.65 : 0) +
+        (isPrimary && myPct < 0.24 ? 0.30 : 0);
+      sellScore = isPrimary ? -0.50 : discount < -0.06 || unrealizedGain > 0.05 ? 0.32 : 0.08;
+      maxBuyMult = takeoverPossible ? 1.048 : 1.03;
+      aggressiveCross = buyScore > 0.32;
       break;
     }
     case 'SPECULATOR': {
-      const catalyst = (woman.recentNewsBias || 0) * 0.8 + (book.totalBidQty > book.totalAskQty * 1.4 ? 0.25 : 0);
-      buyScore = discount * 1.2 + catalyst + (weeklyChg > 0.015 ? 0.22 : 0);
-      sellScore = -catalyst * 0.6 + (weeklyChg < -0.025 ? 0.30 : 0) - discount * 0.9;
-      maxBuyMult = 1.035;
+      const catalyst =
+        (woman.recentNewsBias || 0) * 0.85 +
+        (book.totalBidQty > book.totalAskQty * 1.25 ? 0.18 : 0);
+      buyScore = discount * 1.5 + catalyst + (weeklyChg > 0.008 ? 0.20 : 0) + careBonus * 0.5;
+      sellScore =
+        -catalyst * 0.65 +
+        (weeklyChg < -0.015 ? 0.25 : 0) -
+        discount * 1.4 +
+        (unrealizedGain > 0.03 ? 0.32 : 0);
+      maxBuyMult = 1.04;
+      aggressiveCross = buyScore > 0.26;
       break;
     }
     case 'ELITE': {
-      const trophy = (appeal - 60) / 50;
-      const trophyTakeover = !isPrimary && canAddPrimary && appeal > 66 && gapCost < man.cash * 0.8;
-      buyScore = trophy * 0.7 + discount * 0.9 + (trophyTakeover ? 0.65 : 0);
-      sellScore = isPrimary ? -0.80 : appeal < 45 ? 0.55 : -0.1;
-      maxBuyMult = trophyTakeover ? 1.048 : 1.025;
+      const trophy = (appeal - 58) / 55;
+      const trophyTakeover =
+        !isPrimary && canAddPrimary && appeal > 64 && gapCost < man.cash * 0.80;
+      buyScore = trophy * 0.65 + discount * 1.2 + careBonus + (trophyTakeover ? 0.55 : 0);
+      sellScore = isPrimary ? -0.75 : appeal < 48 || discount < -0.08 ? 0.36 : 0.02;
+      maxBuyMult = trophyTakeover ? 1.048 : 1.032;
+      aggressiveCross = buyScore > 0.34;
       break;
     }
   }
 
-  // Respect 3-primary cap: if already at 3 primaries, don't buy past leader
   const maxAllowedSharesToBuy =
     !isPrimary && !canAddPrimary
       ? Math.max(0, leaderShares - myShares - 50)
       : Math.floor(woman.totalShares * 0.35);
 
-  const rawBid =
-    book.bestAsk && buyScore > 0.48
-      ? Math.min(book.bestAsk, Math.round(price * maxBuyMult))
-      : Math.round((book.bestBid || price) * rng.randRange(0.985, 1.012));
+  // Price discovery: crossing orders move lastPrice, resting orders build 2-sided depth
+  let rawBid;
+  if (book.bestAsk && (aggressiveCross || buyScore > 0.24) && book.bestAsk <= Math.round(price * maxBuyMult)) {
+    rawBid = book.bestAsk; // Lift the ask -> real trade & price discovery!
+  } else {
+    const bidOffset = buyScore > 0.18 ? rng.randRange(0.992, 1.022) : rng.randRange(0.968, 1.004);
+    rawBid = Math.round(price * bidOffset);
+  }
+
+  let rawAsk;
+  if (book.bestBid && sellScore > 0.26 && book.bestBid >= Math.round(price * 0.965)) {
+    rawAsk = book.bestBid; // Hit the bid to lock in profits / exit!
+  } else {
+    const askOffset = sellScore > 0.18 ? rng.randRange(0.978, 1.008) : rng.randRange(1.002, 1.032);
+    rawAsk = Math.round(price * askOffset);
+  }
 
   const targetBuyPrice = Math.max(minPrice, Math.min(maxPrice, rawBid));
-  const targetSellPrice = Math.max(
-    minPrice,
-    Math.min(
-      maxPrice,
-      Math.round((book.bestBid && sellScore > 0.52 ? book.bestBid : price) * rng.randRange(0.992, 1.025))
-    )
-  );
+  const targetSellPrice = Math.max(minPrice, Math.min(maxPrice, rawAsk));
 
   return {
     woman,
@@ -321,6 +353,7 @@ function evaluateWomanForAi(state, man, woman, myPrimaryCount, rng) {
     isPrimary,
     myShares,
     freeShares: myHold ? myHold.shares : 0,
+    aggressiveCross,
   };
 }
 
@@ -331,15 +364,14 @@ export function runAiWeeklyDecisions(state, rng) {
   const listedWomen = state.women.filter((w) => w.listed);
   if (listedWomen.length === 0) return;
 
-  // Shuffle execution order so no single AI has permanent first-mover bias
   const aiMen = state.men.filter((m) => !m.isPlayer);
   rng.shuffle(aiMen);
 
   for (const man of aiMen) {
-    // 1. Care for primary women
+    // 1. Primary providers invest in her care (Gym, Salon, Education, Fashion, etc.)
     runAiPrimaryCare(state, man, rng);
 
-    // 2. Cancel stale open orders (> 1 week old, or 60% refresh chance)
+    // 2. Cancel stale open orders (>= 2 weeks old) cleanly per order ID
     for (const w of listedWomen) {
       const staleIds = [
         ...w.orderBook.buys
@@ -349,14 +381,12 @@ export function runAiWeeklyDecisions(state, rng) {
           .filter((o) => o.manId === man.id && state.week - o.createdWeek >= 2)
           .map((o) => o.id),
       ];
-      if (staleIds.length > 0) {
-        for (const id of staleIds) {
-          cancelManOrders(state, man.id, w.id);
-        }
+      for (const id of staleIds) {
+        cancelOrder(state, w.id, id);
       }
     }
 
-    // 3. Debt hygiene: pay down expensive emergency loans if cash-rich
+    // 3. Debt hygiene
     if (man.loans.length > 0 && man.cash > 2_50_000 * PAISE_PER_RS) {
       const emg = man.loans.find((l) => l.productId === 'EMERGENCY_CREDIT' || l.weeklyRate >= 0.02);
       if (emg) {
@@ -364,7 +394,6 @@ export function runAiWeeklyDecisions(state, rng) {
       }
     }
 
-    // Redeem debt shares if cash healthy
     for (const [wid, dQty] of Object.entries(man.debtShares || {})) {
       if (dQty <= 0) continue;
       const w = state.womenById[wid];
@@ -373,13 +402,12 @@ export function runAiWeeklyDecisions(state, rng) {
       }
     }
 
-    // 4. Keep upcoming-IPO dry powder if an IPO is announced within 2 weeks
     const imminentIpo = state.upcomingIpos.some(
       (u) => u.ipoWeek - state.week <= 2 && u.ipoWeek >= state.week
     );
-    const cashFloor = imminentIpo ? 1_20_000 * PAISE_PER_RS : 45_000 * PAISE_PER_RS;
+    const cashFloor = imminentIpo ? 1_00_000 * PAISE_PER_RS : 35_000 * PAISE_PER_RS;
 
-    // 5. Evaluate a smart sample (14 women + all existing holdings + family/high-appeal) for speed & realism
+    // 4. Evaluate all held positions + 14 market opportunities
     const myPrimaries = getPrimaryWomenForMan(state, man.id).length;
     const sampleSet = new Set();
     for (const wid of Object.keys(man.holdings)) {
@@ -387,7 +415,7 @@ export function runAiWeeklyDecisions(state, rng) {
         sampleSet.add(state.womenById[wid]);
       }
     }
-    for (let i = 0; i < 12; i++) {
+    for (let i = 0; i < 14; i++) {
       sampleSet.add(rng.pick(listedWomen));
     }
 
@@ -396,28 +424,27 @@ export function runAiWeeklyDecisions(state, rng) {
       evals.push(evaluateWomanForAi(state, man, w, myPrimaries, rng));
     }
 
-    // 6. Execute Sells (profit taking / rebalancing / liquidity raising)
+    // 5. Execute Sells (profit-taking, portfolio rotation, two-sided liquidity)
     const sellCandidates = evals
-      .filter((e) => e.freeShares >= 200 && e.sellScore > 0.16)
+      .filter((e) => e.freeShares >= 150 && e.sellScore > 0.05)
       .sort((a, b) => b.sellScore - a.sellScore);
 
     let sellsPlaced = 0;
     for (const s of sellCandidates) {
-      if (sellsPlaced >= 2) break;
+      if (sellsPlaced >= 3) break;
       const sellFraction = s.isPrimary
-        ? 0.08 // Primary holder only trims small excess above #2
-        : Math.min(0.45, 0.12 + s.sellScore * 0.25);
+        ? 0.06
+        : Math.min(0.65, 0.14 + Math.max(0, s.sellScore) * 0.45);
 
       let maxSafeSell = s.freeShares;
       if (s.isPrimary) {
-        // Don't accidentally sell away primary status unless desperately needed
         let second = 0;
         for (const other of state.men) {
           if (other.id === man.id) continue;
           const os = getOwnedShares(other, s.woman.id);
           if (os > second) second = os;
         }
-        maxSafeSell = Math.max(0, s.myShares - second - 500);
+        maxSafeSell = Math.max(0, s.myShares - second - 600);
       }
 
       const qty = Math.min(maxSafeSell, Math.floor(s.freeShares * sellFraction));
@@ -427,17 +454,17 @@ export function runAiWeeklyDecisions(state, rng) {
       }
     }
 
-    // 7. Execute Buys (top opportunities within cash budget)
+    // 6. Execute Buys (long-term accumulation, swing dips, aggressive sweeps)
     const buyBudget = Math.max(0, man.cash - cashFloor);
-    if (buyBudget > 20_000 * PAISE_PER_RS) {
+    if (buyBudget > 15_000 * PAISE_PER_RS) {
       const buyCandidates = evals
-        .filter((e) => e.buyScore > 0.14 && e.maxAllowedSharesToBuy >= 100)
+        .filter((e) => e.buyScore > 0.06 && e.maxAllowedSharesToBuy >= 100)
         .sort((a, b) => b.buyScore - a.buyScore);
 
       let buysPlaced = 0;
       for (const b of buyCandidates) {
-        if (buysPlaced >= 2) break;
-        const allocRatio = b.buyScore > 0.55 ? 0.42 : 0.22;
+        if (buysPlaced >= 3) break;
+        const allocRatio = b.buyScore > 0.45 ? 0.36 : 0.18;
         const cashToUse = Math.min(man.cash - cashFloor, Math.floor(buyBudget * allocRatio));
         if (cashToUse < b.targetBuyPrice * 100) continue;
 
@@ -447,7 +474,7 @@ export function runAiWeeklyDecisions(state, rng) {
         );
         if (qty < 100) continue;
 
-        if (b.buyScore > 0.65 && (man.type === 'AGGRESSIVE' || man.type === 'ELITE') && rng.rand() < 0.4) {
+        if (b.aggressiveCross && (man.type === 'AGGRESSIVE' || man.type === 'ELITE') && rng.rand() < 0.45) {
           const mRes = placeMarketBuy(state, man.id, b.woman.id, qty);
           if (mRes.ok) {
             buysPlaced++;
@@ -459,14 +486,14 @@ export function runAiWeeklyDecisions(state, rng) {
       }
     }
 
-    // 8. Park excess idle cash in Fixed Deposits (Value / Long-Term AIs)
+    // 7. Park excess idle cash in Fixed Deposits (Value / Long-Term AIs)
     if (
       (man.type === 'LONG_TERM' || man.type === 'VALUE') &&
-      man.cash > 12_00_000 * PAISE_PER_RS &&
+      man.cash > 16_00_000 * PAISE_PER_RS &&
       man.fds.length < 2 &&
-      rng.rand() < 0.20
+      rng.rand() < 0.15
     ) {
-      openFixedDeposit(state, man, 'FD_8W', Math.floor((man.cash - 6_00_000 * PAISE_PER_RS) * 0.35));
+      openFixedDeposit(state, man, 'FD_8W', Math.floor((man.cash - 8_00_000 * PAISE_PER_RS) * 0.30));
     }
   }
 }
