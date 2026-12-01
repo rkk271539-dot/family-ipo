@@ -155,7 +155,7 @@ export function openWomanModal(state, womanId, { onMutate, onClose }) {
                 seed: woman.portraitSeed,
                 traits: woman.portraitTraits,
                 customPhoto: woman.customPhoto,
-                size: 72,
+                size: 54,
                 attributes: woman.attributes,
               })}
             </div>

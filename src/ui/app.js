@@ -53,9 +53,12 @@ import {
 } from './format.js';
 import { openIpoModal } from './ipoModal.js';
 import { createDefaultSetupModel, mountSetupView } from './setupView.js';
+import {
+  hasSavedGameState,
+  loadGameState,
+  saveGameState,
+} from './storage.js';
 import { openWomanModal } from './womanModal.js';
-
-const SAVE_KEY = 'family_ipo_2080_save_v1';
 
 export class FamilyIpoApp {
   constructor(rootEl) {
@@ -81,78 +84,28 @@ export class FamilyIpoApp {
     this.renderSetup();
   }
 
-  hasSave() {
-    try {
-      return Boolean(localStorage.getItem(SAVE_KEY));
-    } catch {
-      return false;
-    }
-  }
-
-  buildCompactSavePayload() {
-    const s = this.state;
-    // Strip duplicate lookup maps (menById/womenById) and trim bloated histories
-    const compactWomen = s.women.map((w) => ({
-      ...w,
-      priceHistory: (w.priceHistory || []).slice(-90),
-      trades: (w.trades || []).slice(-20),
-      careLog: (w.careLog || []).slice(-12),
-      chatHistory: (w.chatHistory || []).slice(-30),
-    }));
-    return {
-      ...s,
-      menById: undefined,
-      womenById: undefined,
-      women: compactWomen,
-      news: (s.news || []).slice(0, 35),
-      conservationLog: (s.conservationLog || []).slice(-15),
-      marketIndexHistory: (s.marketIndexHistory || []).slice(-120),
-      playerNetWorthHistory: (s.playerNetWorthHistory || []).slice(-120),
-      authority: {
-        ...s.authority,
-        cashHistory: (s.authority.cashHistory || []).slice(-120),
-        recentActions: (s.authority.recentActions || []).slice(0, 25),
-      },
-    };
-  }
-
-  saveGame(showToastMsg = false) {
+  async saveGame(showToastMsg = false) {
     if (!this.state) return;
     try {
-      const payload = JSON.stringify(this.buildCompactSavePayload());
-      localStorage.removeItem(SAVE_KEY);
-      localStorage.setItem(SAVE_KEY, payload);
+      await saveGameState(this.state);
       if (showToastMsg) this.flashToast('Saved cleanly.', true);
-    } catch (e) {
-      // Fallback: strip custom base64 photos if user uploaded huge photos and retry
-      try {
-        const slim = this.buildCompactSavePayload();
-        slim.men = slim.men.map((m) => ({ ...m, customPhoto: null }));
-        slim.women = slim.women.map((w) => ({ ...w, customPhoto: null, trades: [], priceHistory: (w.priceHistory || []).slice(-30) }));
-        localStorage.removeItem(SAVE_KEY);
-        localStorage.setItem(SAVE_KEY, JSON.stringify(slim));
-        if (showToastMsg) this.flashToast('Saved (compact mode).', true);
-      } catch {
-        if (showToastMsg) this.flashToast('Browser storage full.', false);
-      }
+    } catch {
+      if (showToastMsg) this.flashToast('Save failed.', false);
     }
   }
 
-  loadGame() {
+  async loadGame() {
     try {
-      const raw = localStorage.getItem(SAVE_KEY);
-      if (!raw) return false;
-      const parsed = JSON.parse(raw);
-      // Rebuild fast lookup maps
-      parsed.menById = {};
-      for (const m of parsed.men) parsed.menById[m.id] = m;
-      parsed.womenById = {};
-      for (const w of parsed.women) parsed.womenById[w.id] = w;
+      const parsed = await loadGameState();
+      if (!parsed) {
+        this.flashToast('No saved game found.', false);
+        return false;
+      }
       this.state = parsed;
       this.activeTab = 'dashboard';
-      this.renderGame();
+      this.renderGame({ resetScroll: true });
       return true;
-    } catch (e) {
+    } catch {
       this.flashToast('Could not load saved game.', false);
       return false;
     }
@@ -188,20 +141,21 @@ export class FamilyIpoApp {
   syncTopbarHeight() {
     const tb = this.rootEl.querySelector('.topbar');
     if (tb) {
-      document.documentElement.style.setProperty('--topbar-h', `${tb.offsetHeight + 4}px`);
+      document.documentElement.style.setProperty('--topbar-h', `${tb.offsetHeight}px`);
     }
   }
 
-  renderSetup() {
+  async renderSetup() {
+    const hasSave = await hasSavedGameState();
     mountSetupView(this.rootEl, this.setupModel, {
-      hasSave: this.hasSave(),
+      hasSave,
       onLoadSave: () => this.loadGame(),
       onStartGame: (cfg) => {
         this.state = createGameState(cfg);
         this.activeTab = 'dashboard';
         this.careTargetId = this.state.women.find((w) => w.role === 'WIFE')?.id || null;
-        this.saveGame();
-        this.renderGame();
+        this.saveGame(false);
+        this.renderGame({ resetScroll: true });
       },
     });
   }
@@ -249,25 +203,22 @@ export class FamilyIpoApp {
     const pFin = computeManFinancials(state, player);
     const slotsLeft = Math.max(0, MAX_WEEKLY_SLOTS - (player.slotsUsed || 0));
 
-    let phaseLabel = 'PREP PHASE';
+    let phaseLabel = state.week <= 6 ? `PREP (${7 - state.week}w)` : 'PREP';
     let phaseClass = 'badge-warn';
     if (state.phase === 'IPO') {
-      phaseLabel = 'IPO AUCTION';
+      phaseLabel = 'IPO';
       phaseClass = 'badge-danger';
     } else if (state.phase === 'OPEN_MARKET') {
-      phaseLabel = 'OPEN MARKET';
+      phaseLabel = 'LIVE';
       phaseClass = 'badge-green';
     }
-
-    const prepCountdown =
-      state.week <= 6 ? ` · IPO in ${7 - state.week}w` : '';
 
     const topbarHTML = `
       <div class="topbar-inner">
         <div class="topbar-left">
           <div class="brand-row">
             <span class="brand-logo">IPO<span class="accent-text">2080</span></span>
-            <span class="badge ${phaseClass}">W${state.week} · ${phaseLabel}${prepCountdown}</span>
+            <span class="badge ${phaseClass}">W${state.week} · ${phaseLabel}</span>
           </div>
           <div class="slot-pips" title="Weekly Action Slots (${slotsLeft}/7 remaining)">
             ${Array.from({ length: MAX_WEEKLY_SLOTS })
@@ -286,7 +237,7 @@ export class FamilyIpoApp {
             <strong class="stat-v">${fmtCompactRs(player.cash)}</strong>
           </div>
           <div class="stat-chip">
-            <span class="stat-k">Net Worth</span>
+            <span class="stat-k">NW</span>
             <strong class="stat-v pos">${fmtCompactRs(pFin.netWorth)}</strong>
           </div>
         </div>
@@ -1498,13 +1449,13 @@ export class FamilyIpoApp {
     this.rootEl.querySelectorAll('[data-open-woman]').forEach((el) =>
       el.addEventListener('click', (e) => {
         e.stopPropagation();
+        this.syncTopbarHeight();
         if (this.activeWomanModal) {
           this.activeWomanModal.close();
           this.activeWomanModal = null;
         }
         this.activeWomanModal = openWomanModal(state, el.dataset.openWoman, {
           onMutate: () => {
-            this.saveGame();
             this.refreshTopbarOnly();
           },
           onClose: () => {
@@ -1520,7 +1471,6 @@ export class FamilyIpoApp {
       btn.addEventListener('click', () => {
         const [wid, oid] = btn.dataset.dashCancel.split(':');
         cancelOrder(state, wid, oid);
-        this.saveGame();
         this.renderGame();
         this.flashToast('Order cancelled.', true);
       })
@@ -1538,7 +1488,6 @@ export class FamilyIpoApp {
       btn.addEventListener('click', () => {
         const target = state.womenById[this.careTargetId];
         const res = performCareAction(state, player, target, btn.dataset.finCare);
-        this.saveGame();
         this.renderGame();
         this.flashToast(
           res.ok ? `${res.action.name} completed for ${target.name}.` : res.reason,
@@ -1551,7 +1500,6 @@ export class FamilyIpoApp {
       chk.addEventListener('change', () => {
         const target = state.womenById[this.careTargetId];
         const added = toggleWomanAutoCare(target, chk.dataset.finAutocare);
-        this.saveGame();
         this.renderGame();
         this.flashToast(
           added ? 'Added to weekly Auto-Care.' : 'Removed from Auto-Care.',
@@ -1562,7 +1510,6 @@ export class FamilyIpoApp {
 
     this.rootEl.querySelector('#btn-freelance')?.addEventListener('click', () => {
       const res = performFreelance(state, player);
-      this.saveGame();
       this.renderGame();
       this.flashToast(
         res.ok ? `Earned +${fmtCompactRs(res.payoutPaise)} from freelance!` : res.reason,
@@ -1574,7 +1521,6 @@ export class FamilyIpoApp {
       btn.addEventListener('click', () => {
         const [pid, amtStr] = btn.dataset.takeLoan.split(':');
         const res = takeLoan(state, player, pid, Number(amtStr));
-        this.saveGame();
         this.renderGame();
         this.flashToast(
           res.ok ? `Loan approved: +${fmtCompactRs(res.amountPaise)}.` : res.reason,
@@ -1588,7 +1534,6 @@ export class FamilyIpoApp {
         const ln = player.loans.find((l) => l.id === btn.dataset.repayLoan);
         if (!ln) return;
         const res = repayLoanEarly(state, player, ln.id, ln.remainingPrincipalPaise);
-        this.saveGame();
         this.renderGame();
         this.flashToast(
           res.ok ? `Repaid ${fmtCompactRs(res.paidPaise)}.` : res.reason,
@@ -1601,7 +1546,6 @@ export class FamilyIpoApp {
       btn.addEventListener('click', () => {
         const [pid, amtStr] = btn.dataset.openFd.split(':');
         const res = openFixedDeposit(state, player, pid, Number(amtStr));
-        this.saveGame();
         this.renderGame();
         this.flashToast(
           res.ok ? `Opened FD for ${fmtCompactRs(res.amountPaise)}.` : res.reason,
@@ -1613,7 +1557,6 @@ export class FamilyIpoApp {
     this.rootEl.querySelectorAll('[data-buy-bond]').forEach((btn) =>
       btn.addEventListener('click', () => {
         const res = buyAuthorityBond(state, player, btn.dataset.buyBond, 1);
-        this.saveGame();
         this.renderGame();
         this.flashToast(
           res.ok ? `Purchased Authority Bond (${fmtCompactRs(res.costPaise)}).` : res.reason,
@@ -1625,7 +1568,6 @@ export class FamilyIpoApp {
     this.rootEl.querySelectorAll('[data-switch-job]').forEach((btn) =>
       btn.addEventListener('click', () => {
         const res = switchJob(state, player, btn.dataset.switchJob);
-        this.saveGame();
         this.renderGame();
         this.flashToast(
           res.ok ? `Promoted to ${res.job.title}!` : res.reason,
